@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE fcpxml>
+<fcpxml version="1.13">
+    <resources>
+        <format id="r1" name="FFVideoFormat1080p24" frameDuration="1/24s" width="1920" height="1080" colorSpace="1-1-1 (Rec. 709)"/>
+        <asset id="r2" name="mediaA" start="0s" duration="960/24s" hasVideo="1" format="r1" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000">
+            <media-rep kind="original-media" src="file:///Volumes/Example/mediaA.mov"/>
+        </asset>
+        <effect id="r3" name="Cross Dissolve" uid="FxPlug:4731E73A-8DAC-4113-9A30-AE85B1761265"/>
+    </resources>
+    <library location="file:///Volumes/Example/Example.fcpbundle/">
+        <event name="Example Event">
+            <project name="Connected And Transition" modDate="2026-12-01 10:00:00 +0900">
+                <sequence format="r1" duration="480/24s" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">
+                    <spine>
+                        <asset-clip ref="r2" offset="0s" name="first" start="0s" duration="240/24s" format="r1" tcFormat="NDF">
+                            <asset-clip ref="r2" lane="1" offset="48/24s" name="overlay" start="0s" duration="48/24s" format="r1" tcFormat="NDF">
+                                <marker start="12/24s" duration="1/24s" value="overlay marker"/>
+                            </asset-clip>
+                        </asset-clip>
+                        <transition name="Cross Dissolve" offset="228/24s" duration="24/24s">
+                            <filter-video ref="r3" name="Cross Dissolve"/>
+                        </transition>
+                        <asset-clip ref="r2" offset="240/24s" name="second" start="240/24s" duration="240/24s" format="r1" tcFormat="NDF"/>
+                    </spine>
+                </sequence>
+            </project>
+        </event>
+    </library>
+</fcpxml>

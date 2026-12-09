@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+dist/
+
+# 実プロジェクトのデータは repo に入れない (公開 repo のため)
+*.fcpxml
+*.fcpxmld/
+*.mov
+*.mp4
+*.m4v
+!tests/fixtures/*.fcpxml
+
+# 環境ファイル
+.env
+.env.*
+!.env.example
