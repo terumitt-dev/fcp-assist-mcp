@@ -1,6 +1,13 @@
+# =========================
+# CI Pipeline
+# =========================
 kind: pipeline
 type: kubernetes
-name: base
+name: ci
+
+trigger:
+  event: [push, pull_request]
+  branch: [main]
 
 node_selector:
   node-role: drone
@@ -10,13 +17,12 @@ tolerations:
     effect: NoSchedule
 
 steps:
-  - name: no-op
-    image: alpine
+  # シークレットは参照しない (公開 repo のため、PR に渡さない方針)。
+  # FCP や xmllint が無い環境では、DTD による検証テストは自動でスキップされる。
+  - name: lint-and-test
+    image: ghcr.io/astral-sh/uv:python3.13-bookworm
     commands:
-      - echo "template repo - no build steps configured"
-
-# 各リポジトリでこのファイルをコピーして以下を追加
-# steps:
-#   - name: check-vars
-#   - name: setup-ecr-auth
-#   - name: build
+      - uv sync --frozen
+      - uv run ruff check .
+      - uv run ruff format --check .
+      - uv run pytest -q

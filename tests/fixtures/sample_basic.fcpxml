@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE fcpxml>
+<fcpxml version="1.13">
+    <resources>
+        <format id="r1" name="FFVideoFormat1080p2997" frameDuration="1001/30000s" width="1920" height="1080" colorSpace="1-1-1 (Rec. 709)"/>
+        <asset id="r2" name="game1" start="0s" duration="600600/30000s" hasVideo="1" format="r1" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000">
+            <media-rep kind="original-media" src="file:///Volumes/Example/game1.mov"/>
+        </asset>
+        <asset id="r3" name="game2" start="0s" duration="900900/30000s" hasVideo="1" format="r1" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000">
+            <media-rep kind="original-media" src="file:///Volumes/Example/game2.mov"/>
+        </asset>
+    </resources>
+    <library location="file:///Volumes/Example/Example.fcpbundle/">
+        <event name="Example Event">
+            <project name="Game 1" modDate="2026-12-01 10:00:00 +0900">
+                <sequence format="r1" duration="1051050/30000s" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">
+                    <spine>
+                        <asset-clip ref="r2" offset="0s" name="game1" start="0s" duration="300300/30000s" format="r1" tcFormat="NDF" audioRole="dialogue">
+                            <marker start="150150/30000s" duration="1001/30000s" value="existing marker"/>
+                        </asset-clip>
+                        <asset-clip ref="r3" offset="300300/30000s" name="game2" start="90090/30000s" duration="600600/30000s" format="r1" tcFormat="NDF" audioRole="dialogue">
+                            <adjust-volume amount="-3dB"/>
+                        </asset-clip>
+                        <gap name="Gap" offset="900900/30000s" start="0s" duration="150150/30000s"/>
+                    </spine>
+                </sequence>
+            </project>
+        </event>
+    </library>
+</fcpxml>

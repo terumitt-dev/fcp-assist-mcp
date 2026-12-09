@@ -1,0 +1,36 @@
+[project]
+name = "fcp-assist-mcp"
+version = "0.1.0"
+description = "Final Cut Pro の編集を Claude や ChatGPT から MCP 経由で支援するローカルツール"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "defusedxml>=0.7.1",
+    "mcp>=2.3,<3",
+]
+
+[project.scripts]
+fcp-assist-mcp = "fcp_assist_mcp.server:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9",
+    "ruff>=0.17",
+]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
