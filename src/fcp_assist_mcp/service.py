@@ -36,6 +36,11 @@ def add_markers_file(
 
     specs: list[markers.MarkerSpec] = []
     for number, item in enumerate(marker_inputs, start=1):
+        if not isinstance(item, dict):
+            raise FcpAssistError(
+                f"{number} 件目: マーカーの形式が不正です。",
+                hint='各マーカーは {"time": ..., "label": ...} の形で指定してください。',
+            )
         try:
             time = parse_user_time(item["time"])
             label = item["label"]
@@ -52,12 +57,19 @@ def add_markers_file(
     placed = markers.add_markers(doc.root, specs, project)
     data = document.dump(doc)
 
+    # 出力の権限は元ファイルに合わせる (実行権限は付けない)
+    mode = file_path.stat().st_mode & 0o666
     saved: Path | None = None
     for candidate in unique_output_path(source, "markers"):
         try:
-            write_new_file(candidate, data)
+            write_new_file(candidate, data, mode)
         except FileExistsError:
             continue
+        except OSError:
+            raise FcpAssistError(
+                "出力ファイルを保存できませんでした。",
+                hint="保存先のフォルダの書き込み権限と空き容量を確認してください。",
+            ) from None
         saved = candidate
         break
     if saved is None:

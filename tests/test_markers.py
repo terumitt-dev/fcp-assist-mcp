@@ -183,3 +183,38 @@ def test_fraction_arithmetic_has_no_float_drift(projects_dir):
     doc = document.load(projects_dir / "sample_basic.fcpxml")
     assert doc.version == "1.13"
     assert (t // fd) == frames
+
+
+# --- レビュー指摘への対応 -----------------------------------------------------
+
+
+def test_marker_duration_may_end_exactly_at_clip_end_but_not_beyond(projects_dir):
+    # sample_tc3600: クリップは 0〜20 秒 (480/24s)。19 秒から 1 秒 = ちょうど終端
+    ok = service.add_markers_file(
+        "sample_tc3600.fcpxml", [{"time": "19", "label": "end", "duration": "1"}]
+    )
+    assert ok["added"] == 1
+    with pytest.raises(FcpAssistError, match="終わりを超えます"):
+        service.add_markers_file(
+            "sample_tc3600.fcpxml", [{"time": "19", "label": "too long", "duration": "1.5"}]
+        )
+
+
+def test_lone_surrogate_in_label_is_refused_cleanly(projects_dir):
+    with pytest.raises(FcpAssistError):
+        service.add_markers_file("sample_basic.fcpxml", [{"time": "1", "label": "a\ud800b"}])
+
+
+def test_non_dict_marker_item_is_refused(projects_dir):
+    with pytest.raises(FcpAssistError, match="形式が不正"):
+        service.add_markers_file("sample_basic.fcpxml", ["not a dict"])  # type: ignore[list-item]
+
+
+def test_output_permissions_follow_the_source_file(projects_dir):
+    source = projects_dir / "sample_basic.fcpxml"
+    source.chmod(0o644)
+    out = (
+        projects_dir
+        / service.add_markers_file("sample_basic.fcpxml", [{"time": "1", "label": "a"}])["output"]
+    )
+    assert (out.stat().st_mode & 0o777) == 0o644

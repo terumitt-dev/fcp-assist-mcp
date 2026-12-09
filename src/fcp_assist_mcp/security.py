@@ -111,11 +111,13 @@ def rel_to_root(path: Path, root: Path) -> str:
         return path.name
 
 
-def write_new_file(dest: Path, data: bytes) -> None:
-    """dest に新規作成で書く。既存ファイルは絶対に上書きしない。
+def write_new_file(dest: Path, data: bytes, mode: int | None = None) -> None:
+    """dest に新規作成で書く。既存ファイルは絶対に上書きしない (あれば FileExistsError)。
 
-    一時ファイルに書いてから os.link で配置するので、途中までしか書かれていない
-    ファイルが残らず、dest が既にあれば FileExistsError になる。
+    通常は一時ファイルに書いてから os.link で配置するので、途中までしか書かれていない
+    ファイルが残らない。exFAT の外付けドライブやネットワークボリュームのように
+    ハードリンクが作れない場所では、排他的な新規作成 (O_EXCL) に切り替える。
+    mode はファイルの権限 (省略時は一時ファイルの 0600 のまま)。
     """
     fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=".tmp-fcp-assist-", suffix=".part")
     tmp = Path(tmp_name)
@@ -124,10 +126,32 @@ def write_new_file(dest: Path, data: bytes) -> None:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        os.link(tmp, dest)
+        if mode is not None:
+            tmp.chmod(mode)
+        try:
+            os.link(tmp, dest)
+        except FileExistsError:
+            raise
+        except OSError:
+            _write_exclusive(dest, data, mode)
     finally:
         with contextlib.suppress(FileNotFoundError):
             tmp.unlink()
+
+
+def _write_exclusive(dest: Path, data: bytes, mode: int | None) -> None:
+    """ハードリンクが使えない場所用。既存ファイルは上書きせず、失敗したら書きかけを消す。"""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(dest, flags, 0o600 if mode is None else mode)  # 既存なら FileExistsError
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            dest.unlink()
+        raise
 
 
 def unique_output_path(source: Path, suffix: str) -> list[Path]:

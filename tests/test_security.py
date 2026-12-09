@@ -124,3 +124,62 @@ def test_unique_output_names(tmp_path):
     assert names == ["Game.markers.fcpxml", "Game.markers-2.fcpxml", "Game.markers-3.fcpxml"]
     bundle = [p.name for p in unique_output_path(tmp_path / "Game.fcpxmld", "markers")[:1]]
     assert bundle == ["Game.markers.fcpxml"]
+
+
+# --- ハードリンクが使えない場所 (exFAT の外付けドライブなど) -----------------------
+
+
+def _no_hardlinks(monkeypatch):
+    import errno
+
+    def refuse(*_args, **_kwargs):
+        raise OSError(errno.EPERM, "hard links are not supported")
+
+    monkeypatch.setattr("fcp_assist_mcp.security.os.link", refuse)
+
+
+def test_fallback_writes_file_when_hardlinks_are_unsupported(tmp_path, monkeypatch):
+    _no_hardlinks(monkeypatch)
+    dest = tmp_path / "out.fcpxml"
+    write_new_file(dest, b"data", 0o644)
+    assert dest.read_bytes() == b"data"
+    assert (dest.stat().st_mode & 0o777) == 0o644
+    assert [p.name for p in tmp_path.iterdir()] == ["out.fcpxml"]  # 一時ファイルが残らない
+
+
+def test_fallback_still_never_overwrites(tmp_path, monkeypatch):
+    _no_hardlinks(monkeypatch)
+    dest = tmp_path / "out.fcpxml"
+    dest.write_bytes(b"original")
+    with pytest.raises(FileExistsError):
+        write_new_file(dest, b"new")
+    assert dest.read_bytes() == b"original"
+
+
+def test_fallback_does_not_follow_symlink_at_destination(tmp_path, monkeypatch):
+    _no_hardlinks(monkeypatch)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep")
+    dest = tmp_path / "out.fcpxml"
+    os.symlink(victim, dest)
+    with pytest.raises(FileExistsError):
+        write_new_file(dest, b"overwrite")
+    assert victim.read_text() == "keep"
+
+
+def test_fallback_removes_partial_file_when_writing_fails(tmp_path, monkeypatch):
+    _no_hardlinks(monkeypatch)
+    calls = {"n": 0}
+    real_fsync = os.fsync
+
+    def failing_fsync(fd):
+        calls["n"] += 1
+        if calls["n"] == 2:  # 1 回目は一時ファイル、2 回目がフォールバック側
+            raise OSError("disk full")
+        real_fsync(fd)
+
+    monkeypatch.setattr("fcp_assist_mcp.security.os.fsync", failing_fsync)
+    dest = tmp_path / "out.fcpxml"
+    with pytest.raises(OSError, match="disk full"):
+        write_new_file(dest, b"data")
+    assert list(tmp_path.iterdir()) == []  # 書きかけのファイルが残らない

@@ -8,7 +8,7 @@ from typing import Any
 
 from ..errors import FcpAssistError
 from .timecode import format_time, parse_time, to_seconds
-from .timeline import SequenceInfo, has_time_remap, list_sequences
+from .timeline import MARKABLE_TAGS, SequenceInfo, has_time_remap, list_sequences
 
 _MARKER_KINDS = ("marker", "chapter-marker")
 
@@ -49,25 +49,61 @@ def _marker_summary(
     return summary
 
 
-def _item_summary(index: int, item: ET.Element, seq: SequenceInfo) -> dict[str, Any]:
-    offset = _time_or_none(item.get("offset"))
+_CHILD_CLIP_TAGS = MARKABLE_TAGS | {"audition"}
+_MAX_CONNECTED_DEPTH = 3
+
+
+def _item_summary(
+    item: ET.Element,
+    seq: SequenceInfo,
+    abs_offset: Fraction | None,
+    depth: int = 0,
+) -> dict[str, Any]:
+    """クリップ 1 つの要約。abs_offset は、このクリップの開始位置 (開始タイムコードを含む)。"""
     duration = _time_or_none(item.get("duration"))
     start = _time_or_none(item.get("start")) or Fraction(0)
     summary: dict[str, Any] = {
-        "index": index,
         "kind": item.tag,
         "name": item.get("name", ""),
-        "timeline_start": _describe_time(offset - seq.tc_start if offset is not None else None),
+        "timeline_start": _describe_time(
+            abs_offset - seq.tc_start if abs_offset is not None else None
+        ),
         "duration": _describe_time(duration),
         "source_start": item.get("start"),
         "markers": [
-            _marker_summary(m, offset, start, seq.tc_start) for m in item if m.tag in _MARKER_KINDS
+            _marker_summary(m, abs_offset, start, seq.tc_start)
+            for m in item
+            if m.tag in _MARKER_KINDS
         ],
     }
     if item.get("ref"):
         summary["ref"] = item.get("ref")
     if has_time_remap(item):
         summary["has_time_remap"] = True
+
+    # 接続クリップ (クリップの上下に重ねたクリップ)。位置は親クリップの時間で書かれている。
+    connected: list[dict[str, Any]] = []
+    omitted: list[str] = []
+    for child in item:
+        if child.tag == "spine":
+            omitted.append("nested spine (入れ子のストーリーライン)")
+        elif child.tag in _CHILD_CLIP_TAGS:
+            if depth >= _MAX_CONNECTED_DEPTH:
+                omitted.append(f"{child.tag} (入れ子が深すぎるため)")
+                continue
+            child_offset = _time_or_none(child.get("offset"))
+            child_abs = (
+                abs_offset + (child_offset - start)
+                if abs_offset is not None and child_offset is not None
+                else None
+            )
+            entry = _item_summary(child, seq, child_abs, depth + 1)
+            entry["lane"] = child.get("lane")
+            connected.append(entry)
+    if connected:
+        summary["connected_clips"] = connected
+    if omitted:
+        summary["omitted"] = omitted
     return summary
 
 
@@ -97,11 +133,13 @@ def read_timeline(root: ET.Element, version: str) -> dict[str, Any]:
 
     projects: list[dict[str, Any]] = []
     for seq in list_sequences(root):
-        items = [
-            _item_summary(i, child, seq)
-            for i, child in enumerate(seq.spine)
-            if child.tag != "transition"
-        ]
+        # index は spine 直下での位置 (transition も数える)。fcp_add_markers の clip_index と同じ。
+        items = []
+        for index, child in enumerate(seq.spine):
+            if child.tag == "transition":
+                continue
+            entry = _item_summary(child, seq, _time_or_none(child.get("offset")))
+            items.append({"index": index, **entry})
         projects.append(
             {
                 "name": seq.project_name,

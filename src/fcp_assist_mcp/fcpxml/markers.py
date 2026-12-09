@@ -14,8 +14,8 @@ from .timeline import MARKABLE_TAGS, has_time_remap, insert_marker, pick_sequenc
 
 MAX_MARKERS_PER_CALL = 1000
 MAX_LABEL_LENGTH = 200
-# XML 1.0 で使えない制御文字 (タブ・改行は許可)
-_INVALID_XML_CHARS = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
+# XML 1.0 で使えない文字 (タブ・改行は許可)。孤立サロゲートも UTF-8 にできないので弾く。
+_INVALID_XML_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff￾￿]")
 
 
 @dataclass(frozen=True)
@@ -61,7 +61,9 @@ def add_markers(
         )
 
     seq = pick_sequence(root, project_name)
-    items = [c for c in seq.spine if c.tag != "transition"]
+    # clip_index は fcp_read_timeline の index と同じく、spine 直下での位置 (transition も数える)
+    spine_children = list(seq.spine)
+    items = [c for c in spine_children if c.tag != "transition"]
     grid = seq.frame_duration.denominator  # 出力する時刻の分母 (FCP の書き方に合わせる)
 
     placed: list[dict[str, Any]] = []
@@ -101,6 +103,13 @@ def add_markers(
         duration = spec.duration if spec.duration is not None else seq.frame_duration
         if duration <= 0:
             raise FcpAssistError(f"{number} 件目: マーカーの長さが 0 以下です。")
+        item_end = offset + parse_time(item.get("duration", "0s"))
+        if absolute + duration > item_end:
+            raise FcpAssistError(
+                f"{number} 件目: マーカーの長さがクリップ「{item.get('name', '')}」の終わりを"
+                "超えます。",
+                hint="長さを短くするか、クリップの終わりより前の時刻にしてください。",
+            )
         marker = ET.Element(
             "marker",
             {
@@ -113,7 +122,7 @@ def add_markers(
             "label": spec.label,
             "requested_time": format_time(spec.time),
             "placed_time": format_time_on_grid(snapped, grid),
-            "clip_index": items.index(item),
+            "clip_index": spine_children.index(item),
             "clip_name": item.get("name", ""),
             "clip_kind": item.tag,
             "marker_start_in_clip": format_time_on_grid(marker_start, grid),

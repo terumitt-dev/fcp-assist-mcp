@@ -117,3 +117,44 @@ def test_non_fcpxml_root_is_refused(projects_dir):
     (projects_dir / "other.fcpxml").write_text("<html/>")
     with pytest.raises(FcpAssistError, match="FCPXML ではない"):
         service.read_timeline_file("other.fcpxml")
+
+
+# --- transition と接続クリップ ------------------------------------------------
+
+
+def test_connected_clips_and_their_markers_are_listed(projects_dir):
+    items = service.read_timeline_file("sample_connected.fcpxml")["projects"][0]["items"]
+    first = items[0]
+    [overlay] = first["connected_clips"]
+    assert overlay["name"] == "overlay"
+    assert overlay["lane"] == "1"
+    assert overlay["timeline_start"]["seconds"] == 2.0  # 親の先頭から 48 フレーム後
+    [marker] = overlay["markers"]
+    assert marker["label"] == "overlay marker"
+    assert marker["timeline_time"]["seconds"] == 2.5  # 2.0 秒 + 12 フレーム (0.5 秒)
+
+
+def test_nested_spine_is_reported_as_omitted(projects_dir):
+    text = (projects_dir / "sample_connected.fcpxml").read_text()
+    text = text.replace(
+        '<asset-clip ref="r2" lane="1"',
+        '<spine lane="2" offset="0s"><gap offset="0s" duration="24/24s"/></spine>'
+        '<asset-clip ref="r2" lane="1"',
+        1,
+    )
+    (projects_dir / "nested.fcpxml").write_text(text)
+    first = service.read_timeline_file("nested.fcpxml")["projects"][0]["items"][0]
+    assert any("nested spine" in o for o in first["omitted"])
+
+
+def test_index_matches_between_read_and_add_markers_with_transition(projects_dir):
+    read = service.read_timeline_file("sample_connected.fcpxml")["projects"][0]["items"]
+    assert [(i["index"], i["name"]) for i in read] == [(0, "first"), (2, "second")]
+    added = service.add_markers_file("sample_connected.fcpxml", [{"time": "15", "label": "x"}])
+    [placed] = added["markers"]
+    assert placed["clip_name"] == "second"
+    assert placed["clip_index"] == 2  # 読み取り結果の index と同じ
+
+
+def test_connected_fixture_is_dtd_valid(projects_dir, dtd_validator):
+    dtd_validator(projects_dir / "sample_connected.fcpxml", "1.13")
