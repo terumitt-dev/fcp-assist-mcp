@@ -387,3 +387,110 @@ def test_tool_end_to_end(projects_dir):
     assert result["ranges"][0]["speed_percent"] == 50.0
     assert (projects_dir / result["output"]).exists()
     assert str(projects_dir) not in str(result)
+
+
+# --- レビュー指摘への対応 -----------------------------------------------------------------------
+
+
+def test_media_range_outside_the_target_clip_is_refused_not_applied_to_another_clip(projects_dir):
+    """素材時間の範囲が、指定したクリップの使用範囲の外だと、別のクリップが変わってしまっていた。"""
+    names = sorted(p.name for p in projects_dir.iterdir())
+    # sample_basic の clip_index=1 は game2 (素材の 3.003〜23.023 秒を使用)。素材の 0〜1 秒は範囲外
+    with pytest.raises(FcpAssistError, match="使われている範囲"):
+        service.apply_slowmo_file(
+            "sample_basic.fcpxml", [{"start": "0", "end": "1"}], time_basis="media", clip_index=1
+        )
+    # 範囲が一部だけはみ出す場合も拒否
+    with pytest.raises(FcpAssistError, match="使われている範囲"):
+        service.apply_slowmo_file(
+            "sample_basic.fcpxml", [{"start": "2", "end": "5"}], time_basis="media", clip_index=1
+        )
+    with pytest.raises(FcpAssistError, match="使われている範囲"):
+        service.apply_slowmo_file(
+            "sample_basic.fcpxml", [{"start": "22", "end": "25"}], time_basis="media", clip_index=1
+        )
+    assert sorted(p.name for p in projects_dir.iterdir()) == names  # 何も書かれていない
+
+
+def test_media_range_inside_the_target_clip_changes_only_that_clip(projects_dir):
+    result = service.apply_slowmo_file(
+        "sample_basic.fcpxml", [{"start": "5", "end": "6"}], time_basis="media", clip_index=1
+    )
+    slowed = [
+        c.get("name")
+        for c in _spine(projects_dir / result["output"])
+        if c.find("timeMap") is not None
+    ]
+    assert slowed == ["game2"]
+
+
+def _with_markers_and_trailer(projects_dir: Path) -> str:
+    """素材の 12 秒と 17 秒にマーカー、マーカーより後ろに来る metadata を持つクリップ。"""
+    text = (projects_dir / "sample_30p.fcpxml").read_text()
+    text = text.replace(
+        'tcFormat="NDF"/>\n                    </spine>',
+        'tcFormat="NDF">\n<marker start="12s" duration="100/3000s" value="A"/>\n'
+        '<marker start="17s" duration="100/3000s" value="B"/>\n<metadata/>\n</asset-clip>\n'
+        "                    </spine>",
+        1,
+    )
+    assert 'value="B"' in text
+    (projects_dir / "mk.fcpxml").write_text(text)
+    return "mk.fcpxml"
+
+
+def test_markers_keep_dtd_order_when_a_clip_has_several_markers_and_a_trailer(
+    projects_dir, dtd_validator
+):
+    """前のマーカーが別の区間に移ると、残したマーカーが metadata の後ろに入っていた。"""
+    name = _with_markers_and_trailer(projects_dir)
+    result = service.apply_slowmo_file(name, [{"start": "3", "end": "5"}])
+    out = projects_dir / result["output"]
+    before, slow, after = _spine(out)
+    assert [c.tag for c in before] == ["marker", "metadata"]  # 12 秒 (A) は前の部分
+    assert [c.get("value") for c in before.findall("marker")] == ["A"]
+    assert [c.tag for c in slow] == ["timeMap", "metadata"]
+    assert [c.tag for c in after] == [
+        "marker",
+        "metadata",
+    ]  # 17 秒 (B) は後ろの部分。metadata より前
+    assert [c.get("value") for c in after.findall("marker")] == ["B"]
+    dtd_validator(out, "1.13")
+
+
+def test_markers_are_neither_lost_nor_duplicated(projects_dir):
+    name = _with_markers_and_trailer(projects_dir)
+    result = service.apply_slowmo_file(name, [{"start": "3", "end": "5"}])
+    values = [
+        m.get("value") for c in _spine(projects_dir / result["output"]) for m in c.findall("marker")
+    ]
+    assert sorted(values) == ["A", "B"]
+
+
+def _without_overlay(projects_dir: Path) -> str:
+    """sample_connected から、接続されたクリップを取り除く (transition の判定だけを試すため)。"""
+    text = (projects_dir / "sample_connected.fcpxml").read_text()
+    start = text.index('<asset-clip ref="r2" lane="1"')
+    end = text.index("</asset-clip>", start) + len("</asset-clip>")
+    (projects_dir / "no_overlay.fcpxml").write_text(text[:start] + text[end:])
+    return "no_overlay.fcpxml"
+
+
+def test_range_overlapping_a_transition_is_refused(projects_dir):
+    # 1 つ目が 0〜10 秒、transition が 9.5〜10.5 秒、2 つ目が 10〜20 秒
+    name = _without_overlay(projects_dir)
+    with pytest.raises(FcpAssistError, match="トランジション"):
+        service.apply_slowmo_file(name, [{"start": "9.6", "end": "9.9"}])  # 1 つ目の終わり
+    with pytest.raises(FcpAssistError, match="トランジション"):
+        service.apply_slowmo_file(name, [{"start": "10.2", "end": "10.4"}])  # 2 つ目の始まり
+    # トランジションから離れていれば扱える
+    assert service.apply_slowmo_file(name, [{"start": "15", "end": "16"}])["ranges"]
+    assert service.apply_slowmo_file(name, [{"start": "2", "end": "3"}])["ranges"]
+
+
+@pytest.mark.parametrize("bad", ["1e1", "5/3", "0x10", " ", "5e0", "٥٠", "50%", "1000"])
+def test_speed_strings_must_be_plain_decimal_numbers(projects_dir, bad):
+    with pytest.raises(FcpAssistError):
+        service.apply_slowmo_file(
+            "sample_30p.fcpxml", [{"start": "3", "end": "4", "speed_percent": bad}]
+        )

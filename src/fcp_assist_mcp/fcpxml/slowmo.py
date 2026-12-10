@@ -15,6 +15,7 @@ FCP が書く形に合わせる: 素材 (asset) 全体を「素材の長さ ÷ �
 from __future__ import annotations
 
 import copy
+import re
 import xml.etree.ElementTree as ET  # noqa: S405
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,11 +24,13 @@ from typing import Any
 
 from ..errors import FcpAssistError
 from .timecode import format_time, format_time_on_grid, parse_time, snap_to_frame
-from .timeline import MARKER_TAGS, SequenceInfo, has_time_remap, pick_sequence
+from .timeline import MARKER_TAGS, SequenceInfo, has_time_remap, insert_marker, pick_sequence
 
 MAX_RANGES_PER_CALL = 100
 MIN_SPEED = Fraction(1, 20)  # 5%
-# クリップに接続されたもの (字幕、重ねたクリップなど)。最初の版は、付いたクリップは扱わない。
+_PERCENT = re.compile(r"[0-9]{1,3}(\.[0-9]{1,6})?")  # \d は全角やアラビア数字も通すので使わない
+# クリップの子要素にあると「接続されたもの」になるタグ (字幕、重ねたクリップなど)。
+# 最初の版は、これらが付いたクリップは扱わない (分割すると位置の換算が必要になるため)。
 _CONNECTED_TAGS = frozenset(
     {
         "asset-clip",
@@ -63,8 +66,11 @@ class SlowSpec:
 
 def speed_from_percent(percent: str | float | int) -> Fraction:
     """パーセント (例: 50, 30, 33.3) を分数にする。10 進数として厳密に変換する。"""
+    text = str(percent).strip()
     try:
-        value = Fraction(str(percent).strip()) / 100
+        if not _PERCENT.fullmatch(text):  # "1e1" や "5/3" のような書き方は受け付けない
+            raise ValueError(text)
+        value = Fraction(text) / 100
     except (ValueError, ZeroDivisionError):
         raise FcpAssistError(
             f"速度の形式を読めません: {percent!r}",
@@ -119,6 +125,8 @@ def apply_slowmo(
     planned = _plan(spine, seq, specs, time_basis, clip_index)
 
     # 2. 重なりを拒否し、後ろの範囲から順に適用する (前の範囲の位置が、後ろの変更でずれないように)
+    # 重なりは、ここでは指定どおりの長さで判定する。速度に合わせた調整で範囲が広がった結果の
+    # 重なり・はみ出しは、_apply_one の「クリップの終わりを超えます」で拒否される。
     planned.sort(key=lambda p: p["t0"])
     for earlier, later in zip(planned, planned[1:], strict=False):
         if later["t0"] < earlier["t0"] + earlier["span"]:
@@ -179,6 +187,16 @@ def _plan(
                 )
             offset = parse_time(clip.get("offset", "0s"))
             source_start = parse_time(clip.get("start", "0s"))
+            source_end = source_start + parse_time(clip.get("duration", "0s"))
+            # 対象のクリップで使われている素材の範囲に収まっていること。外だと、換算した時刻が
+            # 別のクリップの上になり、指定していないクリップが変わってしまう。
+            if start < source_start or end > source_end:
+                raise FcpAssistError(
+                    f"{number} 件目: 指定した素材の範囲は、クリップ「{clip.get('name', '')}」で"
+                    f"使われている範囲 ({float(source_start):g}〜{float(source_end):g} 秒)"
+                    " の外です。",
+                    hint="使われていない部分にはスローを付けられません。範囲を内側にしてください。",
+                )
             start = (offset - seq.tc_start) + (start - source_start)
             end = (offset - seq.tc_start) + (end - source_start)
         if end <= start:
@@ -246,6 +264,19 @@ def _apply_one(
             ),
         )
 
+    # トランジション (クリップの境目の重なり) にかかる範囲は、分割後の重なりが変わるため扱わない
+    affected_end = absolute + source_frames * fd
+    for child in children:
+        if child.tag != "transition":
+            continue
+        t_start = parse_time(child.get("offset", "0s"))
+        t_end = t_start + parse_time(child.get("duration", "0s"))
+        if absolute < t_end and t_start < affected_end:
+            raise FcpAssistError(
+                f"{number} 件目: 範囲がトランジションにかかっています (未対応)。",
+                hint="トランジションの重なりを避けた範囲を指定してください。",
+            )
+
     markers = [c for c in clip if c.tag in MARKER_TAGS]
     for marker in markers:
         m_start = marker.get("start")
@@ -259,9 +290,10 @@ def _apply_one(
     slow_duration = slow_frames * fd
     delta = slow_duration - source_frames * fd
 
-    before = _piece(clip, markers, lambda s: source_start <= s < a)
+    has_before = a > source_start
+    before = _piece(clip, markers, lambda s: source_start <= s < a, keep_without_start=has_before)
     slow = _piece(clip, [], lambda s: False)
-    after = _piece(clip, markers, lambda s: b <= s < clip_end)
+    after = _piece(clip, markers, lambda s: b <= s < clip_end, keep_without_start=not has_before)
 
     pieces: list[ET.Element] = []
     if a > source_start:
@@ -362,20 +394,27 @@ def _asset_duration(root: ET.Element, clip: ET.Element, number: int) -> Fraction
 
 
 def _piece(
-    clip: ET.Element, markers: list[ET.Element], keep: Callable[[Fraction], bool]
+    clip: ET.Element,
+    markers: list[ET.Element],
+    keep: Callable[[Fraction], bool],
+    *,
+    keep_without_start: bool = False,
 ) -> ET.Element:
-    """clip の複製を作る。マーカー類は、keep(開始時間) が真のものだけを残す。"""
+    """clip の複製を作る。マーカー類は、keep(開始時間) が真のものだけを残す。
+
+    マーカーの挿入は、DTD の要素の並び順を守る insert_marker に任せる
+    (マーカーより後ろに来る metadata や filter-* の手前に入る)。
+    start を持たないマーカー類は、取りこぼさないよう keep_without_start の複製にだけ残す。
+    """
     piece = copy.deepcopy(clip)
     for child in list(piece):
         if child.tag in MARKER_TAGS:
             piece.remove(child)
-    # マーカーを、元の並びのまま、該当する区間の複製にだけ戻す
-    anchor = [i for i, c in enumerate(clip) if c.tag in MARKER_TAGS]
-    insert_at = anchor[0] if anchor else len(piece)
-    for offset_index, marker in enumerate(markers):
+    for marker in markers:
         start = marker.get("start")
-        if start is not None and keep(parse_time(start)):
-            piece.insert(min(insert_at + offset_index, len(piece)), copy.deepcopy(marker))
+        wanted = keep_without_start if start is None else keep(parse_time(start))
+        if wanted:
+            insert_marker(piece, copy.deepcopy(marker))
     return piece
 
 
