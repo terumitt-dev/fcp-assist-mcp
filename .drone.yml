@@ -19,9 +19,12 @@ tolerations:
 steps:
   # シークレットは参照しない (公開 repo のため、PR に渡さない方針)。
   # FCP や xmllint が無い環境では、DTD による検証テストは自動でスキップされる。
+  # 音声分析のテストに ffmpeg を使うため、先に入れる。
   - name: lint-and-test
     image: ghcr.io/astral-sh/uv:python3.13-bookworm
     commands:
+      - apt-get update -qq
+      - apt-get install -y -qq --no-install-recommends ffmpeg
       - uv sync --frozen
       - uv run ruff check .
       - uv run ruff format --check .

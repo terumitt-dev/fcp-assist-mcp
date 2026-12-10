@@ -5,13 +5,17 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from .analysis import peaks
+from .analysis.ffmpeg import SAMPLE_RATE, stream_pcm
 from .errors import FcpAssistError
 from .fcpxml import document, markers, reader
 from .fcpxml.timecode import parse_user_time
 from .security import (
     allowed_root,
+    media_roots,
     rel_to_root,
     resolve_fcpxml_file,
+    resolve_media_file,
     unique_output_path,
     write_new_file,
 )
@@ -84,5 +88,74 @@ def add_markers_file(
         "note": (
             "元のファイルは変更していません。"
             "FCP で取り込む前に、プロジェクトのバックアップを取ってください。"
+        ),
+    }
+
+
+def analyze_audio_peaks_file(
+    path: str,
+    *,
+    genre: str = "softball",
+    threshold_db: float | None = None,
+    min_separation_s: float | None = None,
+    max_candidates: int | None = None,
+    start_s: float | None = None,
+    duration_s: float | None = None,
+) -> dict[str, Any]:
+    """動画の音のピーク (打球音や歓声) を見つけて、候補区間を返す。動画は変更しない。
+
+    返す時刻は動画の先頭からの秒 (タイムライン上の時刻ではない)。
+    """
+    if start_s is not None and start_s < 0:
+        raise FcpAssistError("start_s が負です。", hint="0 以上の秒数を指定してください。")
+    if duration_s is not None and duration_s <= 0:
+        raise FcpAssistError("duration_s が 0 以下です。", hint="1 以上の秒数を指定してください。")
+
+    params = peaks.get_params(
+        genre,
+        threshold_db=threshold_db,
+        min_separation_s=min_separation_s,
+        max_candidates=max_candidates,
+    )
+    media, display = resolve_media_file(path, media_roots())
+
+    builder = peaks.EnvelopeBuilder()
+    for chunk in stream_pcm(media, start=start_s, duration=duration_s):
+        builder.feed(chunk)
+    if builder.samples == 0:
+        raise FcpAssistError(
+            "音声を読み取れませんでした (指定した区間に音声がありません)。",
+            hint="start_s と duration_s が動画の長さの範囲内か確認してください。",
+        )
+    analyzed_s = builder.samples / SAMPLE_RATE
+    offset = start_s or 0.0
+    found = peaks.detect_peaks(builder.finish(), params)
+
+    ranked = sorted(range(len(found)), key=lambda i: -found[i]["score_db"])
+    rank_of = {i: r for r, i in enumerate(ranked, start=1)}
+    candidates = [
+        {
+            "rank": rank_of[i],
+            "peak": f"{offset + c['peak_s']:.3f}",
+            "start": f"{offset + c['start_s']:.3f}",
+            "end": f"{offset + c['end_s']:.3f}",
+            "score_db": round(c["score_db"], 1),
+        }
+        for i, c in enumerate(found)
+    ]
+    return {
+        "media": display,
+        "genre": genre,
+        "analyzed": {"start": f"{offset:.3f}", "seconds": round(analyzed_s, 3)},
+        "params": {
+            "threshold_db": params.threshold_db,
+            "min_separation_s": params.min_separation_s,
+            "max_candidates": params.max_candidates,
+        },
+        "count": len(candidates),
+        "candidates": candidates,
+        "note": (
+            "時刻は動画の先頭からの秒 (タイムライン上の時刻ではありません)。"
+            "score_db は、周囲の音量よりどれだけ大きいか。rank は 1 が最も大きい。"
         ),
     }
