@@ -218,3 +218,24 @@ def test_output_permissions_follow_the_source_file(projects_dir):
         / service.add_markers_file("sample_basic.fcpxml", [{"time": "1", "label": "a"}])["output"]
     )
     assert (out.stat().st_mode & 0o777) == 0o644
+
+
+# --- 時刻の書き方を FCP に揃える (実際の FCP の書き出しは /3000s のような分母) -----------
+
+
+def test_times_are_written_with_the_unreduced_denominator_fcp_uses(projects_dir, dtd_validator):
+    # frameDuration="100/3000s" (約分すると 1/30)。FCP は /3000s で書くので、それに揃える。
+    result = service.add_markers_file(
+        "sample_30p.fcpxml",
+        [{"time": "3", "label": "x"}, {"time": "3.5", "label": "y", "duration": "1"}],
+    )
+    first, second = result["markers"]
+    assert first["placed_time"] == "9000/3000s"
+    assert first["marker_start_in_clip"] == "42000/3000s"  # 11 秒 + 3 秒 = 14 秒
+    assert second["marker_start_in_clip"] == "43500/3000s"
+    out = projects_dir / result["output"]
+    marks = _markers_of(out)
+    assert marks[0].get("start") == "42000/3000s"
+    assert marks[0].get("duration") == "100/3000s"  # 既定は 1 フレーム
+    assert marks[1].get("duration") == "3000/3000s"
+    dtd_validator(out, "1.13")

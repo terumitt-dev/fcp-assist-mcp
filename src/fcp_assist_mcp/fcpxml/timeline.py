@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 
 from ..errors import FcpAssistError
-from .timecode import parse_time
+from .timecode import parse_time, raw_denominator
 
 # spine の直下に置かれるクリップ類。マーカーを持てるもの。
 MARKABLE_TAGS = frozenset(
@@ -37,6 +37,7 @@ class SequenceInfo:
     element: ET.Element
     spine: ET.Element
     frame_duration: Fraction
+    timebase: int  # 時刻を書くときの分母 (frameDuration の約分前の分母。例: 3000)
     tc_start: Fraction
     duration: Fraction
 
@@ -72,6 +73,7 @@ def list_sequences(root: ET.Element) -> list[SequenceInfo]:
                 element=sequence,
                 spine=spine,
                 frame_duration=parse_time(frame_text),
+                timebase=raw_denominator(frame_text) or parse_time(frame_text).denominator,
                 tc_start=parse_time(sequence.get("tcStart", "0s")),
                 duration=parse_time(sequence.get("duration", "0s")),
             )

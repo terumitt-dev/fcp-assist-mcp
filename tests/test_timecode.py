@@ -60,3 +60,13 @@ def test_format_on_grid_keeps_value_and_uses_frame_denominator():
     assert parse_time(format_time_on_grid(Fraction(1001, 100), 30000)) == Fraction(1001, 100)
     # 揃えられない値は約分した形
     assert format_time_on_grid(Fraction(1, 7), 24) == "1/7s"
+
+
+def test_raw_denominator_keeps_the_unreduced_form():
+    from fcp_assist_mcp.fcpxml.timecode import raw_denominator
+
+    assert raw_denominator("100/3000s") == 3000
+    assert raw_denominator("1001/30000s") == 30000
+    assert raw_denominator("3600s") is None
+    assert raw_denominator("garbage") is None
+    assert raw_denominator("1/0s") is None
