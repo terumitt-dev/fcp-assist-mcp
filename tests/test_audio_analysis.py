@@ -261,3 +261,50 @@ def test_playlist_cannot_make_ffmpeg_fetch_external_urls(projects_dir, ffmpeg_bi
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+# --- 時間切れ・ffmpeg の探索 ---------------------------------------------------------------
+
+
+def _fake_ffmpeg(tmp_path: Path, body: str) -> Path:
+    script = tmp_path / "fake-ffmpeg"
+    script.write_text(f"#!/bin/sh\n{body}\n")
+    script.chmod(0o755)
+    return script
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "exec sleep 20",  # 何も出力せずに止まる
+        "printf 'abcd'; exec sleep 20",  # 少し出力してから止まる
+    ],
+)
+def test_timeout_applies_even_when_ffmpeg_hangs(tmp_path, monkeypatch, body):
+    import time
+
+    from fcp_assist_mcp.analysis.ffmpeg import stream_pcm
+
+    monkeypatch.setenv("FCP_FFMPEG", str(_fake_ffmpeg(tmp_path, body)))
+    started = time.monotonic()
+    with pytest.raises(FcpAssistError, match="時間切れ"):
+        list(stream_pcm(tmp_path / "x.wav", timeout_s=0.5))
+    assert time.monotonic() - started < 5  # 20 秒待たずに終わる
+
+
+def test_normal_run_is_not_cut_by_the_watchdog(projects_dir, ffmpeg_bin):
+    from fcp_assist_mcp.analysis.ffmpeg import stream_pcm
+
+    write_wav(projects_dir / "g.wav", synth(seconds=5, impacts=(), cheer=None))
+    total = sum(len(c) for c in stream_pcm(projects_dir / "g.wav", timeout_s=30))
+    assert total == pytest.approx(5 * 16000 * 2, abs=4000)
+
+
+def test_find_ffmpeg_ignores_a_directory_at_a_common_location(tmp_path, monkeypatch):
+    from fcp_assist_mcp.analysis import ffmpeg as ff
+
+    monkeypatch.delenv("FCP_FFMPEG", raising=False)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(ff, "_COMMON_LOCATIONS", (str(tmp_path),))  # ディレクトリ
+    with pytest.raises(FcpAssistError, match="見つかりません"):
+        ff.find_ffmpeg()

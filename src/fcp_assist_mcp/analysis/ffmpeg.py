@@ -3,6 +3,7 @@
 - シェルを通さず、引数は配列で渡す。
 - 入力に使えるプロトコルを file だけにする (再生リスト等に書かれた外部 URL を読みに行かせない)。
 - 長い素材でも全体をメモリに載せず、チャンクごとに処理する。
+- 期限 (既定 30 分) が来たら、見張り役が ffmpeg を終了させる (出力せずに止まっても効く)。
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ import os
 import shutil
 import subprocess  # noqa: S404
 import tempfile
-import time
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -40,7 +41,7 @@ def find_ffmpeg() -> str:
     if found:
         return found
     for candidate in _COMMON_LOCATIONS:
-        if os.access(candidate, os.X_OK):
+        if Path(candidate).is_file() and os.access(candidate, os.X_OK):
             return candidate
     raise FcpAssistError(
         "ffmpeg が見つかりません。",
@@ -89,11 +90,21 @@ def stream_pcm(
         "s16le",
         "pipe:1",
     ]
-    deadline = time.monotonic() + timeout_s
     with tempfile.TemporaryFile() as err:
         proc = subprocess.Popen(  # noqa: S603
             cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err
         )
+        # 見張り役: 期限が来たら ffmpeg を終了させる。ffmpeg が出力せずに止まっても、
+        # 読み取り (read) が終了で戻るので、確実に時間切れにできる。
+        timed_out = threading.Event()
+
+        def _expire() -> None:
+            timed_out.set()
+            proc.kill()
+
+        watchdog = threading.Timer(timeout_s, _expire)
+        watchdog.daemon = True
+        watchdog.start()
         try:
             stdout = proc.stdout
             if stdout is None:  # PIPE を指定しているので起きないが、型のために確認する
@@ -103,18 +114,19 @@ def stream_pcm(
                 if not chunk:
                     break
                 yield chunk
-                if time.monotonic() > deadline:
-                    raise FcpAssistError(
-                        "音声の読み込みが時間切れになりました。",
-                        hint="start と duration で区間を分けて分析してください。",
-                    )
             code = proc.wait()
         finally:
+            watchdog.cancel()
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
             if proc.stdout is not None:
                 proc.stdout.close()
+        if timed_out.is_set():
+            raise FcpAssistError(
+                "音声の読み込みが時間切れになりました。",
+                hint="start_s と duration_s で区間を分けて分析してください。",
+            )
         if code != 0:
             err.seek(0)
             detail = err.read().decode("utf-8", "replace")

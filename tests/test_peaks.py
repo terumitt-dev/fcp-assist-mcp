@@ -92,3 +92,13 @@ def test_unknown_genre_is_refused_with_options():
 
 def test_overrides_with_none_keep_the_preset():
     assert peaks.get_params("softball", threshold_db=None) == peaks.PRESETS["softball"]
+
+
+def test_baseline_window_is_about_five_seconds_each_side():
+    """「いつもの音量」は、前後 5 秒ずつ (合計 10 秒) の中央値。説明と実装を一致させておく。"""
+    hop = peaks.HOP_S
+    env = np.zeros(int(60 / hop), dtype=np.float32)
+    env[int(30 / hop) :] = 40.0  # 30 秒で音量が 0dB から 40dB へ段差
+    base = peaks.baseline_db(env, 10.0)
+    assert base[int(24 / hop)] == pytest.approx(0.0)  # 6 秒手前 (窓の外) は影響されない
+    assert base[int(36 / hop)] == pytest.approx(40.0)
