@@ -2,6 +2,8 @@
 
 - シェルを通さず、引数は配列で渡す。
 - 入力に使えるプロトコルを file だけにする (再生リスト等に書かれた外部 URL を読みに行かせない)。
+- 入力の形式 (demuxer) を拡張子から決めて固定する。中身から推測させると、他のファイルを読みに行く
+  再生リストや concat として扱われ、許可フォルダの外を読まれてしまう。
 - 長い素材でも全体をメモリに載せず、チャンクごとに処理する。
 - 期限 (既定 30 分) が来たら、見張り役が ffmpeg を終了させる (出力せずに止まっても効く)。
 """
@@ -17,6 +19,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from ..errors import FcpAssistError
+from ..security import MEDIA_DEMUXERS
 
 SAMPLE_RATE = 16000
 ENV_VAR = "FCP_FFMPEG"
@@ -61,6 +64,12 @@ def stream_pcm(
     start / duration (秒) で区間だけを処理できる。音声が無い、読めない、時間切れのときは
     FcpAssistError。
     """
+    demuxer = MEDIA_DEMUXERS.get(media.suffix.lower())
+    if demuxer is None:
+        raise FcpAssistError(
+            f"対応していないファイル形式です ({media.suffix or '拡張子なし'})。",
+            hint="mov / mp4 / m4v / mkv / wav など、動画か音声のファイルを指定してください。",
+        )
     cmd = [
         find_ffmpeg(),
         "-nostdin",
@@ -74,7 +83,10 @@ def stream_pcm(
         cmd += ["-ss", f"{start:.3f}"]
     if duration:
         cmd += ["-t", f"{duration:.3f}"]
+    # -f で入力の形式を固定する (中身から推測させない)。
     cmd += [
+        "-f",
+        demuxer,
         "-i",
         str(media),
         "-map",

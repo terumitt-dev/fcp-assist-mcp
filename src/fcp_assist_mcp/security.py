@@ -168,28 +168,28 @@ def unique_output_path(source: Path, suffix: str) -> list[Path]:
 # --- 動画・音声ファイル (読み取り専用) ---------------------------------------------------
 
 MEDIA_ENV_VAR = "FCP_MEDIA_DIRS"
-# ffmpeg に渡してよい拡張子。再生リスト (.m3u8 など) のように、他のファイルや URL を
-# 指せる形式は入れない。
-ALLOWED_MEDIA_SUFFIXES = frozenset(
-    {
-        ".mov",
-        ".mp4",
-        ".m4v",
-        ".mkv",
-        ".avi",
-        ".mts",
-        ".m2ts",
-        ".mxf",
-        ".webm",
-        ".wav",
-        ".aif",
-        ".aiff",
-        ".mp3",
-        ".m4a",
-        ".aac",
-        ".flac",
-    }
-)
+# ffmpeg に渡してよい拡張子と、その拡張子で使う入力の形式 (demuxer)。
+# 形式を拡張子から決めて固定する。ffmpeg に中身から形式を推測させると、他のファイルを
+# 読みに行く形式 (再生リスト、concat など) として扱われ、許可フォルダの外を読まれてしまう。
+MEDIA_DEMUXERS = {
+    ".mov": "mov",
+    ".mp4": "mov",
+    ".m4v": "mov",
+    ".m4a": "mov",
+    ".mkv": "matroska",
+    ".webm": "matroska",
+    ".avi": "avi",
+    ".mts": "mpegts",
+    ".m2ts": "mpegts",
+    ".mxf": "mxf",
+    ".wav": "wav",
+    ".aif": "aiff",
+    ".aiff": "aiff",
+    ".mp3": "mp3",
+    ".aac": "aac",
+    ".flac": "flac",
+}
+ALLOWED_MEDIA_SUFFIXES = frozenset(MEDIA_DEMUXERS)
 
 
 def media_roots() -> list[Path]:

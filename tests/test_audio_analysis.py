@@ -308,3 +308,82 @@ def test_find_ffmpeg_ignores_a_directory_at_a_common_location(tmp_path, monkeypa
     monkeypatch.setattr(ff, "_COMMON_LOCATIONS", (str(tmp_path),))  # ディレクトリ
     with pytest.raises(FcpAssistError, match="見つかりません"):
         ff.find_ffmpeg()
+
+
+# --- 入力の形式の固定 (ffmpeg に中身から形式を推測させない) -------------------------------------
+
+
+def test_disguised_concat_file_cannot_read_outside_through_a_symlink(
+    projects_dir, tmp_path, ffmpeg_bin
+):
+    """偽装した concat ファイルが、シンボリックリンク経由でフォルダ外を読めないこと。
+
+    以前は、ffmpeg が中身から concat として扱い、フォルダ外の音声を分析できてしまった。
+    """
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    write_wav(outside / "secret.wav", synth())
+    (projects_dir / "link").symlink_to(outside)
+    (projects_dir / "evil.mp4").write_text("ffconcat version 1.0\nfile 'link/secret.wav'\n")
+    with pytest.raises(FcpAssistError):
+        service.analyze_audio_peaks_file("evil.mp4")
+
+
+@pytest.mark.parametrize("name", ["evil.mp4", "evil.wav", "evil.mkv", "evil.mov"])
+def test_disguised_playlist_pointing_to_a_local_file_outside_is_refused(
+    projects_dir, tmp_path, ffmpeg_bin, name
+):
+    outside = write_wav(tmp_path / "secret.wav", synth())
+    (projects_dir / name).write_text(
+        f"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:60\n#EXTINF:60,\n{outside}\n"
+        "#EXT-X-ENDLIST\n"
+    )
+    with pytest.raises(FcpAssistError):
+        service.analyze_audio_peaks_file(name)
+
+
+def test_every_allowed_suffix_has_a_demuxer_that_ffmpeg_knows(ffmpeg_bin):
+    from fcp_assist_mcp.security import ALLOWED_MEDIA_SUFFIXES, MEDIA_DEMUXERS
+
+    assert ALLOWED_MEDIA_SUFFIXES == frozenset(MEDIA_DEMUXERS)
+    for suffix, demuxer in MEDIA_DEMUXERS.items():
+        out = subprocess.run(  # noqa: S603
+            [ffmpeg_bin, "-hide_banner", "-h", f"demuxer={demuxer}"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        assert out.startswith("Demuxer"), f"{suffix} の形式 {demuxer} を、この ffmpeg が知らない"
+
+
+@pytest.mark.parametrize(
+    ("suffix", "args"),
+    [
+        (".mov", ["-c:a", "aac"]),
+        (".mp4", ["-c:a", "aac"]),
+        (".m4v", ["-c:a", "aac"]),
+        (".m4a", ["-c:a", "aac"]),
+        (".mkv", ["-c:a", "flac"]),
+        (".avi", ["-c:a", "pcm_s16le"]),
+        (".mts", ["-c:a", "aac", "-f", "mpegts"]),
+        (".wav", ["-c:a", "pcm_s16le"]),
+        (".aiff", ["-c:a", "pcm_s16be"]),
+        (".mp3", ["-c:a", "libmp3lame"]),
+        (".aac", ["-c:a", "aac", "-f", "adts"]),
+        (".flac", ["-c:a", "flac"]),
+    ],
+)
+def test_each_supported_format_still_works_with_the_forced_demuxer(
+    projects_dir, ffmpeg_bin, suffix, args
+):
+    wav = write_wav(projects_dir / "src.wav", synth(seconds=30, impacts=((12.0, 0.8),), cheer=None))
+    dest = projects_dir / f"clip{suffix}"
+    made = subprocess.run(  # noqa: S603
+        [ffmpeg_bin, "-y", "-loglevel", "error", "-i", str(wav), *args, str(dest)],
+        capture_output=True,
+        check=False,
+    )
+    if made.returncode != 0:
+        pytest.skip(f"この ffmpeg では {suffix} を作れない")
+    times = _peaks(service.analyze_audio_peaks_file(dest.name))
+    assert any(abs(t - 12.0) < 0.2 for t in times), (suffix, times)
