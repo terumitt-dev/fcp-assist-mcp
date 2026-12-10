@@ -8,7 +8,12 @@ from fcp_assist_mcp import server as srv
 
 def test_tools_are_registered_with_safe_annotations():
     tools = {t.name: t for t in asyncio.run(srv.server.list_tools())}
-    assert set(tools) == {"fcp_read_timeline", "fcp_add_markers", "analyze_audio_peaks"}
+    assert set(tools) == {
+        "fcp_read_timeline",
+        "fcp_add_markers",
+        "analyze_audio_peaks",
+        "fcp_apply_slowmo",
+    }
     assert tools["fcp_read_timeline"].annotations.read_only_hint is True
     assert tools["fcp_add_markers"].annotations.destructive_hint is False
     assert tools["fcp_add_markers"].annotations.open_world_hint is False

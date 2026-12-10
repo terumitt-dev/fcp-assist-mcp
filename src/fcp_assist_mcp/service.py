@@ -8,7 +8,7 @@ from typing import Any
 from .analysis import peaks
 from .analysis.ffmpeg import SAMPLE_RATE, stream_pcm
 from .errors import FcpAssistError
-from .fcpxml import document, markers, reader
+from .fcpxml import document, markers, reader, slowmo
 from .fcpxml.timecode import parse_user_time
 from .security import (
     allowed_root,
@@ -159,3 +159,90 @@ def analyze_audio_peaks_file(
             "score_db は、周囲の音量よりどれだけ大きいか。rank は 1 が最も大きい。"
         ),
     }
+
+
+def apply_slowmo_file(
+    path: str,
+    range_inputs: list[dict[str, Any]],
+    project: str | None = None,
+    *,
+    default_speed_percent: float = 50,
+    time_basis: str = "timeline",
+    clip_index: int | None = None,
+    frame_sampling: str = slowmo.DEFAULT_FRAME_SAMPLING,
+) -> dict[str, Any]:
+    """指定した範囲にスロー再生を付けて、新しい FCPXML として保存する。元のファイルは変更しない。"""
+    root_dir = allowed_root()
+    file_path, source = resolve_fcpxml_file(path, root_dir)
+
+    specs: list[slowmo.SlowSpec] = []
+    for number, item in enumerate(range_inputs, start=1):
+        if not isinstance(item, dict):
+            raise FcpAssistError(
+                f"{number} 件目: 範囲の形式が不正です。",
+                hint='各範囲は {"start": ..., "end": ...} の形で指定してください。',
+            )
+        try:
+            start = parse_user_time(item["start"])
+            end = parse_user_time(item["end"])
+        except KeyError as exc:
+            raise FcpAssistError(
+                f"{number} 件目: {exc.args[0]} が指定されていません。",
+                hint='各範囲は {"start": ..., "end": ...} の形で指定してください。',
+            ) from None
+        percent = item.get("speed_percent")
+        speed = slowmo.speed_from_percent(default_speed_percent if percent is None else percent)
+        specs.append(slowmo.SlowSpec(start=start, end=end, speed=speed))
+
+    doc = document.load(file_path)
+    before = reader.read_timeline(doc.root, doc.version)["projects"]
+    placed = slowmo.apply_slowmo(
+        doc.root,
+        specs,
+        project,
+        time_basis=time_basis,
+        clip_index=clip_index,
+        frame_sampling=frame_sampling,
+    )
+    after = reader.read_timeline(doc.root, doc.version)["projects"]
+    data = document.dump(doc)
+
+    mode = file_path.stat().st_mode & 0o666
+    saved: Path | None = None
+    for candidate in unique_output_path(source, "slowmo"):
+        try:
+            write_new_file(candidate, data, mode)
+        except FileExistsError:
+            continue
+        except OSError:
+            raise FcpAssistError(
+                "出力ファイルを保存できませんでした。",
+                hint="保存先のフォルダの書き込み権限と空き容量を確認してください。",
+            ) from None
+        saved = candidate
+        break
+    if saved is None:
+        raise FcpAssistError(
+            "出力ファイル名の空きが見つかりません。",
+            hint="フォルダ内の古い出力ファイル (*.slowmo*.fcpxml) を整理してください。",
+        )
+    seconds_before = _project_seconds(before, project)
+    seconds_after = _project_seconds(after, project)
+    return {
+        "output": rel_to_root(saved, root_dir),
+        "ranges": placed,
+        "duration_before_seconds": seconds_before,
+        "duration_after_seconds": seconds_after,
+        "note": (
+            "元のファイルは変更していません。FCP で取り込む前に、バックアップを取ってください。"
+            "スローの範囲は、速度に合わせてフレーム単位に調整しています "
+            "(source_range が実際の範囲)。"
+        ),
+    }
+
+
+def _project_seconds(projects: list[dict[str, Any]], name: str | None) -> float | None:
+    for entry in projects:
+        if name is None or entry["name"] == name:
+            return entry["duration"]["seconds"] if entry.get("duration") else None
+    return None
