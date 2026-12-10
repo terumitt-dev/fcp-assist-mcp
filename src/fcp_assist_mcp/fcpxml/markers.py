@@ -64,7 +64,7 @@ def add_markers(
     # clip_index は fcp_read_timeline の index と同じく、spine 直下での位置 (transition も数える)
     spine_children = list(seq.spine)
     items = [c for c in spine_children if c.tag != "transition"]
-    grid = seq.frame_duration.denominator  # 出力する時刻の分母 (FCP の書き方に合わせる)
+    grid = seq.timebase  # 出力する時刻の分母 (FCP の書き方に合わせる。例: 100/3000s の 3000)
 
     placed: list[dict[str, Any]] = []
     # 先に全件を検証して、入れる場所と値を確定する (途中で失敗しても元の木は触らない)

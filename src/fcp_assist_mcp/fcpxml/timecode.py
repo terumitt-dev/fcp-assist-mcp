@@ -70,6 +70,19 @@ def format_time_on_grid(value: Fraction, denominator: int) -> str:
     return format_time(value)
 
 
+def raw_denominator(text: str) -> int | None:
+    """時間表記の、約分する前の分母を返す ("100/3000s" なら 3000)。分母がなければ None。
+
+    FCP は "100/3000s" のように、フレームレートに応じた分母で書く。
+    Fraction にすると 1/30 に約分されてしまうため、元の書き方を知るために使う。
+    """
+    match = _FCPXML_TIME.match(text.strip()) if isinstance(text, str) else None
+    if not match or match.group(2) is None:
+        return None
+    denominator = int(match.group(2))
+    return denominator if denominator > 0 else None
+
+
 def snap_to_frame(value: Fraction, frame_duration: Fraction) -> Fraction:
     """value を、フレーム境界のうち手前側 (切り捨て) に揃える。分数のまま計算する。"""
     if frame_duration <= 0:
