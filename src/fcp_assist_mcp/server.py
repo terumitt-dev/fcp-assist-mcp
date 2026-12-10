@@ -82,6 +82,58 @@ def fcp_add_markers(
         raise ToolError(str(exc)) from None
 
 
+@server.tool(
+    name="analyze_audio_peaks",
+    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False),
+)
+def analyze_audio_peaks(
+    path: Annotated[str, Field(max_length=1024, description="動画 (または音声) ファイルのパス。")],
+    threshold_db: Annotated[
+        float | None,
+        Field(
+            default=None,
+            ge=3,
+            le=60,
+            description="周囲より何 dB 大きい音を候補にするか。小さいほど多く拾う。既定 12。",
+        ),
+    ],
+    start_s: Annotated[
+        float | None,
+        Field(default=None, ge=0, le=86400, description="分析を始める位置 (動画の先頭からの秒)。"),
+    ],
+    duration_s: Annotated[
+        float | None,
+        Field(default=None, gt=0, le=86400, description="分析する長さ (秒)。省略すると最後まで。"),
+    ],
+    min_separation_s: Annotated[
+        float | None,
+        Field(default=None, ge=0.5, le=600, description="候補どうしの最小の間隔 (秒)。既定 4。"),
+    ],
+    max_candidates: Annotated[
+        int | None, Field(default=None, ge=1, le=1000, description="返す候補の最大数。既定 100。")
+    ],
+    genre: Annotated[
+        str, Field(max_length=40, description="ジャンル別の初期設定。今は softball のみ。")
+    ] = "softball",
+) -> dict[str, Any]:
+    """動画の音から、打球音や歓声のピークを見つけて、候補区間 (開始・終了・スコア) を返す。
+
+    動画は変更せず、動画そのものも返さない。時刻は動画の先頭からの秒で返す。
+    """
+    try:
+        return service.analyze_audio_peaks_file(
+            path,
+            genre=genre,
+            threshold_db=threshold_db,
+            min_separation_s=min_separation_s,
+            max_candidates=max_candidates,
+            start_s=start_s,
+            duration_s=duration_s,
+        )
+    except FcpAssistError as exc:
+        raise ToolError(str(exc)) from None
+
+
 def main() -> None:
     server.run(transport="stdio")
 
