@@ -239,3 +239,40 @@ def test_times_are_written_with_the_unreduced_denominator_fcp_uses(projects_dir,
     assert marks[0].get("duration") == "100/3000s"  # 既定は 1 フレーム
     assert marks[1].get("duration") == "3000/3000s"
     dtd_validator(out, "1.13")
+
+
+# --- conform-rate (実際の iPhone 素材に付いていた設定) --------------------------------------
+
+
+def _with_conform_rate(projects_dir, scale_enabled):
+    text = (projects_dir / "sample_basic.fcpxml").read_text()
+    attr = "" if scale_enabled is None else f' scaleEnabled="{scale_enabled}"'
+    # game1 の既存のマーカーの前に conform-rate を入れる (DTD の順序は、設定が先でマーカーが後)
+    marker = '<marker start="150150/30000s"'
+    assert marker in text
+    text = text.replace(marker, f"<conform-rate{attr}/>\n{marker}", 1)
+    name = f"conform_{scale_enabled}.fcpxml"
+    (projects_dir / name).write_text(text)
+    return name
+
+
+def test_conform_rate_without_scaling_is_not_a_speed_change(projects_dir, dtd_validator):
+    """scaleEnabled="0" は時間を伸び縮みさせない (フレームを合わせるだけ) ので追加できる。"""
+    name = _with_conform_rate(projects_dir, "0")
+    result = service.add_markers_file(name, [{"time": "1", "label": "x"}])
+    assert result["added"] == 1
+    # 1 秒はフレーム境界 (29 フレーム = 29029/30000s) に切り下げられ、その先は 1 対 1 のまま
+    assert result["markers"][0]["marker_start_in_clip"] == "29029/30000s"
+    dtd_validator(projects_dir / result["output"], "1.13")
+    # 読み取りでも、速度変更とは表示しない
+    item = service.read_timeline_file(name)["projects"][0]["items"][0]
+    assert "has_time_remap" not in item
+
+
+@pytest.mark.parametrize("scale", ["1", None])
+def test_conform_rate_that_scales_time_is_still_refused(projects_dir, scale):
+    name = _with_conform_rate(projects_dir, scale)
+    with pytest.raises(FcpAssistError, match="速度変更"):
+        service.add_markers_file(name, [{"time": "1", "label": "x"}])
+    item = service.read_timeline_file(name)["projects"][0]["items"][0]
+    assert item["has_time_remap"] is True

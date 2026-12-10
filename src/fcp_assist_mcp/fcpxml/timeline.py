@@ -110,8 +110,17 @@ def pick_sequence(root: ET.Element, project_name: str | None) -> SequenceInfo:
 
 
 def has_time_remap(item: ET.Element) -> bool:
-    """速度変更 (timeMap) や conform-rate を持つか。時間の対応が単純でなくなる。"""
-    return item.find("timeMap") is not None or item.find("conform-rate") is not None
+    """素材の時間とタイムラインの時間が 1 対 1 でない (速度が変わる) クリップか。
+
+    - timeMap があれば、速度変更。
+    - conform-rate は、scaleEnabled="0" なら時間を伸び縮みさせず、フレームを合わせるだけ
+      (スマホ動画のようなフレームレートが可変・中途半端な素材に付く。時間の対応は 1 対 1)。
+      scaleEnabled が "0" でなければ (既定は "1")、時間が伸び縮みするので、速度変更として扱う。
+    """
+    if item.find("timeMap") is not None:
+        return True
+    conform = item.find("conform-rate")
+    return conform is not None and conform.get("scaleEnabled", "1") != "0"
 
 
 def insert_marker(parent: ET.Element, marker: ET.Element) -> None:
