@@ -320,3 +320,53 @@ def test_profile_tools_end_to_end(projects_dir):
     )
     assert applied["output"] == "sample_basic.profiled.fcpxml"
     assert applied["changed"] is True
+
+
+# --- レビュー指摘の修正 ---------------------------------------------------------------------
+
+
+def test_zero_margin_from_the_profile_is_used_and_reported_as_zero(projects_dir):
+    """中央値が 0 秒の余白は、既定値 (2 秒) に置き換えず、0 秒として使い、0 秒と返す。"""
+    name = _write_profile(projects_dir, _genre(median=4.0, p90=6.0, before=0.0, after=1.0))
+    result = service.apply_profile_file("sample_basic.fcpxml", name, "softball")
+    assert result["rules"]["margin_before_seconds"] == 0.0
+    first = _spine(projects_dir / result["output"])[0]
+    # マーカー (5.005 秒) の位置から始まる (フレームに揃えて切り捨て)
+    assert _t(first, "start") == Fraction(150150, 30000) // FD_2997 * FD_2997
+
+
+def test_zero_margins_still_keep_the_marker_frame(projects_dir):
+    name = _write_profile(projects_dir, _genre(median=4.0, p90=6.0, before=0.0, after=0.0))
+    result = service.apply_profile_file("sample_basic.fcpxml", name, "softball")
+    first = _spine(projects_dir / result["output"])[0]
+    assert _t(first, "duration") >= FD_2997
+    assert first.find("marker") is not None
+
+
+def test_cut_length_that_rounds_to_zero_is_refused(projects_dir):
+    name = _write_profile(projects_dir, _genre(median=0.0004, p90=6.0))
+    with pytest.raises(FcpAssistError, match="短すぎます"):
+        service.apply_profile_file("sample_basic.fcpxml", name, "softball")
+
+
+def test_broken_genre_in_the_base_profile_is_not_carried_over(projects_dir):
+    data = profiles.new_profile_document({"broken": {"cut_length_seconds": {"count": "x"}}})
+    (projects_dir / "base.json").write_text(json.dumps(data))
+    names = sorted(p.name for p in projects_dir.iterdir())
+    with pytest.raises(FcpAssistError, match="ジャンル「broken」の値が不正"):
+        service.build_profile_file(["sample_basic.fcpxml"], "softball", base_profile="base.json")
+    assert sorted(p.name for p in projects_dir.iterdir()) == names
+    # 置き換えるジャンル自体は壊れていてもよい
+    data = profiles.new_profile_document({"softball": {"cut_length_seconds": {"count": "x"}}})
+    (projects_dir / "base2.json").write_text(json.dumps(data))
+    result = service.build_profile_file(
+        ["sample_basic.fcpxml"], "softball", base_profile="base2.json"
+    )
+    assert result["replaced_existing_genre"] is True
+
+
+def test_pairs_given_as_plain_strings_get_a_clear_message(projects_dir):
+    with pytest.raises(FcpAssistError, match="文字列では指定できません"):
+        service.build_profile_file(
+            ["sample_basic.fcpxml"], "softball", pairs=["sample_basic.fcpxml"]
+        )

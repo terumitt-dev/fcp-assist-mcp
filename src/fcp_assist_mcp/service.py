@@ -610,6 +610,11 @@ _PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 def _source_spec(item: Any, number: int, keys: tuple[str, ...]) -> dict[str, Any]:
     if isinstance(item, str):
+        if len(keys) > 1:
+            raise FcpAssistError(
+                f"{number} 件目: 文字列では指定できません。",
+                hint="{" + ", ".join(f'"{k}": ...' for k in keys) + "} の形で指定してください。",
+            )
         item = {keys[0]: item}
     if not isinstance(item, dict):
         raise FcpAssistError(f"{number} 件目: 形式が不正です。")
@@ -709,6 +714,17 @@ def build_profile_file(
         genres = base.get("genres")
         if not isinstance(genres, dict) or not all(isinstance(v, dict) for v in genres.values()):
             raise FcpAssistError("base_profile のジャンルの形式が不正です。")
+        for other in genres:
+            if other == genre:
+                continue  # 置き換えるので、中身は問わない
+            try:
+                profiles.check_genre(other)
+                profiles.read_rules(base, other)  # 引き継ぐジャンルの値を検査する
+            except FcpAssistError as exc:
+                raise FcpAssistError(
+                    f"base_profile のジャンル「{other[:64]}」の値が不正です: {exc.message}",
+                    hint="壊れたジャンルを含まないプロファイルを指定してください。",
+                ) from None
         base_genres = dict(genres)
 
     stats = []

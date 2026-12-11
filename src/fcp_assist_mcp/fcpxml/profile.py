@@ -261,6 +261,11 @@ def read_rules(profile: Any, genre: str) -> GenreRules:
         raise FcpAssistError("プロファイルの marker_margin_seconds の形式が不正です。")
     before = _seconds_distribution(margins.get("before"), "marker_margin_seconds.before")
     after = _seconds_distribution(margins.get("after"), "marker_margin_seconds.after")
+    if _fraction(lengths["median"]) <= 0:
+        raise FcpAssistError(
+            "プロファイルのカットの長さが短すぎます (0.001 秒未満)。",
+            hint="build_profile で作り直してください。",
+        )
     return GenreRules(
         cut_median=_fraction(lengths["median"]),
         cut_p90=_fraction(max(lengths["p90"], lengths["median"])),
@@ -274,12 +279,18 @@ def read_rules(profile: Any, genre: str) -> GenreRules:
 DEFAULT_MARGIN = Fraction(2)  # プロファイルにマーカーの集計が無いときの、マーカーの前後 (秒)
 
 
+def _margins(rules: GenreRules) -> tuple[Fraction, Fraction]:
+    """マーカーの前後に残す長さ。プロファイルに集計が無いときだけ既定値 (0 秒は 0 秒のまま)。"""
+    before = rules.margin_before if rules.margin_before is not None else DEFAULT_MARGIN
+    after = rules.margin_after if rules.margin_after is not None else DEFAULT_MARGIN
+    return before, after
+
+
 def plan_ranges(
     seq: SequenceInfo, rules: GenreRules
 ) -> tuple[list[cuts.CutRange], list[dict[str, Any]]]:
     """各クリップのどこを残すかを決める。タイムライン先頭からの時間の範囲で返す。"""
-    before = rules.margin_before if rules.margin_before is not None else DEFAULT_MARGIN
-    after = rules.margin_after if rules.margin_after is not None else DEFAULT_MARGIN
+    before, after = _margins(rules)
     ranges: list[cuts.CutRange] = []
     plan: list[dict[str, Any]] = []
     index = -1
@@ -314,7 +325,10 @@ def plan_ranges(
             entry["action"] = "around_markers"
             entry["markers"] = len(points)
             for p in points:
-                ranges.append(cuts.CutRange(max(offset, p - before), min(end, p + after)))
+                lo, hi = max(offset, p - before), min(end, p + after)
+                if hi <= lo:  # 前後の余白がどちらも 0 のときも、マーカーの 1 フレームは残す
+                    hi = min(end, lo + seq.frame_duration)
+                ranges.append(cuts.CutRange(lo, hi))
         elif duration > rules.cut_p90:
             entry["action"] = "shortened"
             ranges.append(cuts.CutRange(offset, offset + rules.cut_median))
@@ -365,11 +379,12 @@ def apply_rules(
         new_name=new_name or f"{seq.project_name} くせ適用",
     )
     result["plan"] = plan
+    before, after = _margins(rules)
     result["rules"] = {
         "cut_median_seconds": float(rules.cut_median),
         "cut_p90_seconds": float(rules.cut_p90),
-        "margin_before_seconds": float(rules.margin_before or DEFAULT_MARGIN),
-        "margin_after_seconds": float(rules.margin_after or DEFAULT_MARGIN),
+        "margin_before_seconds": float(before),
+        "margin_after_seconds": float(after),
         "margin_from_profile": rules.margin_before is not None and rules.margin_after is not None,
     }
     result["changed"] = result["duration_seconds"] != result["source_duration_seconds"]
