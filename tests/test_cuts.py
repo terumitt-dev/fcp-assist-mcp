@@ -253,6 +253,50 @@ def test_connected_clip_sticking_out_is_removed_and_reported(projects_dir):
     _assert_in_sync(projects_dir, "sample_connected.fcpxml", result["output"], result["ranges"])
 
 
+_OVERLAY = 'lane="1" offset="48/24s" name="overlay" start="0s" duration="48/24s"'
+
+
+def _connected_variant(projects_dir: Path, overlay: str) -> str:
+    """sample_connected.fcpxml の overlay (2〜4 秒) の属性を変えたファイルを作る。"""
+    text = (projects_dir / "sample_connected.fcpxml").read_text()
+    assert text.count(_OVERLAY) == 1
+    (projects_dir / "connected_variant.fcpxml").write_text(text.replace(_OVERLAY, overlay, 1))
+    return "connected_variant.fcpxml"
+
+
+def test_connected_clip_crossing_the_parent_end_is_kept_inside_the_range(projects_dir):
+    """BGM のように親クリップの終わりをまたいでも、残す範囲に収まれば残す。"""
+    path = _connected_variant(
+        projects_dir, 'lane="1" offset="48/24s" name="overlay" start="0s" duration="15s"'
+    )  # 2〜17 秒
+    result = _cut(path=path, ranges=[{"start": "0", "end": "20"}], pad_before_s=0, pad_after_s=0)
+    assert result["removed_connected"] == []
+    clip = _seq(projects_dir / result["output"]).find("spine/asset-clip")
+    assert clip is not None
+    overlay = clip.find("asset-clip")
+    assert overlay is not None and _t(overlay, "duration") == 15
+
+
+def test_connected_clip_split_audio_is_cut_at_the_range_edge(projects_dir):
+    """接続クリップの J/L カットの音声も、残す範囲の外 (除いた区間) まで続けない。"""
+    path = _connected_variant(
+        projects_dir, _OVERLAY + ' audioStart="0s" audioDuration="10s"'
+    )  # 音声は 2〜12 秒
+    result = _cut(
+        path=path,
+        ranges=[{"start": "0", "end": "5"}, {"start": "15", "end": "20"}],
+        pad_before_s=0,
+        pad_after_s=0,
+    )
+    assert result["removed_connected"] == []
+    clip = _seq(projects_dir / result["output"]).find("spine/asset-clip")
+    assert clip is not None
+    overlay = clip.find("asset-clip")
+    assert overlay is not None
+    # 範囲の終わり (5 秒) は、overlay の中の時間で 3 秒 (2 秒の位置から始まるため)
+    assert _t(overlay, "audioStart") == 0 and _t(overlay, "audioDuration") == 3
+
+
 def test_transitions_are_not_copied(projects_dir):
     result = _cut(path="sample_connected.fcpxml", ranges=[{"start": "8", "end": "12"}])
     spine = _seq(projects_dir / result["output"]).find("spine")

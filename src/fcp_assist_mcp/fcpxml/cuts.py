@@ -308,11 +308,31 @@ def _trim(
     piece.set("offset", format_time_on_grid(new_offset, grid))
     piece.set("start", format_time_on_grid(start, grid))
     piece.set("duration", format_time_on_grid(hi - lo, grid))
-    # 音声は、残す範囲の中でだけ映像の前後にはみ出してよい (クリップの中の時間に直す)
-    _fit_audio(
-        piece, source_start, duration, start - (lo - window[0]), end + (window[1] - hi), grid
-    )
+    # 残す範囲を、クリップの中の時間に直したもの。音声と接続クリップは、この中でだけ
+    # 映像の前後にはみ出してよい
+    allowed = (start - (lo - window[0]), end + (window[1] - hi))
+    _fit_audio(piece, source_start, duration, allowed[0], allowed[1], grid)
+    _prune_children(root, piece, item, (start, end), allowed, grid, dropped)
+    return piece
 
+
+def _prune_children(
+    root: ET.Element,
+    piece: ET.Element,
+    item: ET.Element,
+    kept: tuple[Fraction, Fraction],
+    allowed: tuple[Fraction, Fraction],
+    grid: int,
+    dropped: list[dict[str, Any]],
+) -> None:
+    """複製したクリップ (piece) の子を、残す部分に合わせる。
+
+    kept はクリップ自身の残す部分、allowed は残す範囲 (どちらもクリップの中の時間)。
+    マーカーは kept の中のものだけを残す。接続クリップ (字幕や BGM) は、allowed の中に
+    収まるものだけを残し (親の端をまたいでもよい)、その音声も allowed の中までにする。
+    はみ出すものを残すと、除いた区間の映像や音声が、新しいタイムラインで別のカットに重なる。
+    """
+    start, end = kept
     for child in list(piece):
         if child.tag in MARKER_TAGS:
             _keep_marker(piece, child, start, end, grid)
@@ -320,10 +340,22 @@ def _trim(
             continue  # クリップ自身の中身 (接続クリップではない)
         elif child.tag in _CONNECTED_TAGS:
             c_off = parse_time(child.get("offset", "0s"))
-            c_end = c_off + item_duration(root, child)
-            if not (start <= c_off and c_end <= end):
+            c_dur = item_duration(root, child)
+            if not (allowed[0] <= c_off and c_off + c_dur <= allowed[1]):
                 piece.remove(child)
                 _note_dropped(dropped, child, item, "残す範囲からはみ出すため")
+                continue
+            # 接続クリップの J/L カットの音声も、残す範囲の中までにする
+            # (接続クリップの中の時間 = c_start + (親の中の時間 - c_off))
+            c_start = parse_time(child.get("start", "0s"))
+            _fit_audio(
+                child,
+                c_start,
+                c_dur,
+                c_start + (allowed[0] - c_off),
+                c_start + (allowed[1] - c_off),
+                grid,
+            )
         elif (
             child.tag == "spine"
         ):  # 接続したストーリーライン (lane 付きの、複数のクリップのまとまり)
@@ -331,7 +363,6 @@ def _trim(
             _note_dropped(dropped, child, item, "接続したストーリーラインは未対応のため")
     if len(piece) == 0:  # 見た目の整形: 子要素がすべて外れたら、空の要素にする
         piece.text = None
-    return piece
 
 
 def _fit_audio(
