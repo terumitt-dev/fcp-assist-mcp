@@ -26,12 +26,21 @@ from typing import Any
 
 from ..errors import FcpAssistError
 from .timecode import format_time, format_time_on_grid, parse_time, snap_to_frame
-from .timeline import MARKER_TAGS, SequenceInfo, has_time_remap, pick_sequence
+from .timeline import (
+    MARKER_TAGS,
+    SequenceInfo,
+    has_time_remap,
+    media_time_origin,
+    pick_sequence,
+)
 
 MAX_RANGES_PER_CALL = 500
+MAX_PAD = Fraction(60)  # 前後の余白の上限 (秒)
 # 範囲を持つ (start と duration で区間を表す) マーカー類。範囲に合わせて切り詰める。
 _RANGED_MARKER_TAGS = frozenset({"keyword", "rating", "analysis-marker"})
-# クリップの子要素で、接続されたもの (offset で位置を持つ)。範囲に収まるものだけ残す。
+# クリップの子要素で、接続されたもの (lane 属性と offset で位置を持つ)。範囲に収まるものだけ残す。
+# lane の無い子要素は、接続クリップではなく、そのクリップ自身の中身 (複合クリップや clip の
+# 映像・音声、ストーリーライン) なので、そのまま残す (外すと、クリップが空になる)。
 _CONNECTED_TAGS = frozenset(
     {
         "asset-clip",
@@ -82,8 +91,10 @@ def build_rough_cut(
             f"範囲が多すぎます ({len(ranges)} 件)。",
             hint=f"1 回あたり {MAX_RANGES_PER_CALL} 件までです。",
         )
-    if pad_before < 0 or pad_after < 0:
-        raise FcpAssistError("前後の余白は 0 以上にしてください。")
+    if not (0 <= pad_before <= MAX_PAD and 0 <= pad_after <= MAX_PAD):
+        raise FcpAssistError(
+            "前後の余白が範囲外です。", hint=f"0〜{MAX_PAD} 秒で指定してください。"
+        )
     if time_basis not in ("timeline", "media"):
         raise FcpAssistError(
             f"time_basis が不正です: {time_basis!r}",
@@ -91,7 +102,7 @@ def build_rough_cut(
         )
 
     seq = pick_sequence(root, project_name)
-    windows = _plan(seq, ranges, pad_before, pad_after, time_basis, clip_index)
+    windows = _plan(root, seq, ranges, pad_before, pad_after, time_basis, clip_index)
 
     new_spine = ET.Element("spine")
     pieces_info: list[dict[str, Any]] = []
@@ -140,6 +151,7 @@ def build_rough_cut(
 
 
 def _plan(
+    root: ET.Element,
     seq: SequenceInfo,
     ranges: list[CutRange],
     pad_before: Fraction,
@@ -166,9 +178,11 @@ def _plan(
                 "速度変更されたクリップは、素材の時間からの換算ができません。",
                 hint='time_basis を "timeline" にして、タイムラインの時刻で指定してください。',
             )
-        # 素材の時刻 s は、タイムラインでは (offset - tcStart) + (s - start)
+        # 動画ファイルの先頭からの秒 s は、素材の時間では origin + s (素材の開始タイムコード)。
+        # それがタイムラインでは (offset - tcStart) + (origin + s - start)
+        origin = media_time_origin(root, clip)
         shift = parse_time(clip.get("offset", "0s")) - seq.tc_start
-        shift -= parse_time(clip.get("start", "0s"))
+        shift += origin - parse_time(clip.get("start", "0s"))
         # このクリップで使われている部分の外は、タイムラインでは別のクリップの上になる。
         # 別の素材を切り出さないよう、範囲 (余白を含む) をこのクリップの中に収める。
         lower = parse_time(clip.get("offset", "0s")) - seq.tc_start
@@ -247,13 +261,17 @@ def _trim(
     for child in list(piece):
         if child.tag in MARKER_TAGS:
             _keep_marker(piece, child, start, end, grid)
+        elif child.get("lane") is None:
+            continue  # クリップ自身の中身 (接続クリップではない)
         elif child.tag in _CONNECTED_TAGS:
             c_off = parse_time(child.get("offset", "0s"))
             c_end = c_off + parse_time(child.get("duration", "0s"))
             if not (start <= c_off and c_end <= end):
                 piece.remove(child)
                 _note_dropped(dropped, child, item, "残す範囲からはみ出すため")
-        elif child.tag == "spine":  # 接続したストーリーライン (複数のクリップのまとまり)
+        elif (
+            child.tag == "spine"
+        ):  # 接続したストーリーライン (lane 付きの、複数のクリップのまとまり)
             piece.remove(child)
             _note_dropped(dropped, child, item, "接続したストーリーラインは未対応のため")
     if len(piece) == 0:  # 見た目の整形: 子要素がすべて外れたら、空の要素にする
@@ -322,9 +340,28 @@ def _replace_project(
             target = child
         else:
             parent.remove(child)
+    # 元のプロジェクトだけが入っていたイベントは、空になるので外す
+    # (取り込みで空のイベントを作らない)
+    for parent, child in found:
+        if (
+            child is target
+            or parent.tag != "event"
+            or len(parent)
+            or parent is _parent_of(root, target)
+        ):
+            continue
+        owner = _parent_of(root, parent)
+        if owner is not None:
+            owner.remove(parent)
     if target is None:  # pragma: no cover (pick_sequence が見つけたプロジェクトは必ずある)
         raise FcpAssistError("プロジェクトが見つかりません。")
     target.set("name", name)
     # 元のプロジェクトと同じものだと FCP に思われないよう、識別子は外す
     for key in ("uid", "id"):
         target.attrib.pop(key, None)
+
+
+def _parent_of(root: ET.Element, element: ET.Element | None) -> ET.Element | None:
+    if element is None:
+        return None
+    return next((p for p in root.iter() if any(c is element for c in p)), None)

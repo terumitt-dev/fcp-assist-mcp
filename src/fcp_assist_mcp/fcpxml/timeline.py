@@ -150,3 +150,26 @@ def insert_marker(parent: ET.Element, marker: ET.Element) -> None:
         else:
             marker.tail = children[index - 1].tail
     parent.insert(index, marker)
+
+
+def media_time_origin(root: ET.Element, clip: ET.Element) -> Fraction:
+    """動画ファイルの先頭 (0 秒) が、クリップの素材の時間でいくつに当たるかを返す。
+
+    クリップの start は、素材 (asset) の時間で書かれている。カメラのタイムコードなどで
+    素材が 0 秒以外から始まるとき (asset の start が "3600s" など)、動画ファイルの先頭から
+    の秒 (analyze_audio_peaks などの結果) に、その値を足すと素材の時間になる。
+    """
+    ref = clip.get("ref")
+    resources = root.find("resources")
+    asset = None
+    if ref and resources is not None:
+        asset = next((a for a in resources.findall("asset") if a.get("id") == ref), None)
+    if asset is None:
+        raise FcpAssistError(
+            f"クリップ「{clip.get('name', '')}」は、動画ファイルを直接使うクリップではありません。",
+            hint=(
+                "複合クリップなどは、素材の時間から換算できません。"
+                'time_basis を "timeline" にして、タイムラインの時刻で指定してください。'
+            ),
+        )
+    return parse_time(asset.get("start", "0s"))

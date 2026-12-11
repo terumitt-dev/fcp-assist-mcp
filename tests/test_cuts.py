@@ -331,3 +331,114 @@ def test_cut_tool_end_to_end(projects_dir):
     data = json.loads(next(c.text for c in content if isinstance(c, TextContent)))
     assert data["output"] == "sample_basic.roughcut.fcpxml"
     assert data["ranges"][0]["source_start"] == pytest.approx(4.471, abs=0.001)
+
+
+# --- 指摘の修正: クリップの中身・素材の開始タイムコード・余白の上限 ---
+
+
+def _asset_starts_at_one_hour(projects_dir: Path) -> str:
+    """素材 (カメラのタイムコード) が 01:00:00:00 から始まり、クリップは素材の 11 秒目から使う。"""
+    text = (projects_dir / "sample_30p.fcpxml").read_text()
+    text = text.replace('name="clip30" start="0s"', 'name="clip30" start="3600s"', 1)
+    text = text.replace('start="33000/3000s"', 'start="10833000/3000s"', 1)
+    (projects_dir / "tc_asset.fcpxml").write_text(text)
+    return "tc_asset.fcpxml"
+
+
+def test_media_basis_adds_the_asset_start_timecode(projects_dir):
+    """分析結果は動画ファイルの先頭からの秒。素材の開始タイムコードを足して換算する。"""
+    name = _asset_starts_at_one_hour(projects_dir)
+    by_media = _cut(
+        path=name,
+        ranges=[{"start": "14", "end": "16"}],
+        time_basis="media",
+        clip_index=0,
+        pad_before_s=0,
+        pad_after_s=0,
+    )
+    by_timeline = _cut(
+        path=name, ranges=[{"start": "3", "end": "5"}], pad_before_s=0, pad_after_s=0
+    )
+    assert by_media["ranges"][0]["source_start"] == 3.0
+    a = _seq(projects_dir / by_media["output"]).find("spine/asset-clip")
+    b = _seq(projects_dir / by_timeline["output"]).find("spine/asset-clip")
+    assert a is not None and b is not None
+    assert a.attrib == b.attrib
+    assert _t(a, "start") == 3600 + 14
+
+
+def _clip_with_content(projects_dir: Path) -> str:
+    """spine の clip の中に、映像・音声 (lane 無し = クリップ自身の中身) と、接続クリップを持つ。"""
+    text = (projects_dir / "sample_30p.fcpxml").read_text()
+    old = (
+        '<asset-clip ref="r2" offset="0s" name="clip30" start="33000/3000s" '
+        'duration="30000/3000s" format="r1" tcFormat="NDF"/>'
+    )
+    assert old in text
+    new = (
+        '<clip name="wrapped" offset="0s" start="33000/3000s" duration="30000/3000s" '
+        'format="r1" tcFormat="NDF">'
+        '<video ref="r2" offset="33000/3000s" start="33000/3000s" duration="30000/3000s">'
+        '<audio ref="r2" offset="33000/3000s" start="33000/3000s" duration="30000/3000s"/>'
+        "</video>"
+        '<asset-clip ref="r2" lane="1" name="overlay" offset="51000/3000s" start="0s" '
+        'duration="6000/3000s" format="r1"/>'
+        "</clip>"
+    )
+    (projects_dir / "wrapped.fcpxml").write_text(text.replace(old, new, 1))
+    return "wrapped.fcpxml"
+
+
+def test_clip_own_video_and_audio_are_kept(projects_dir):
+    """clip の中の映像・音声は接続クリップではない。外すと空のクリップになる。"""
+    name = _clip_with_content(projects_dir)
+    result = _cut(path=name, ranges=[{"start": "3", "end": "5"}], pad_before_s=0, pad_after_s=0)
+    clip = _seq(projects_dir / result["output"]).find("spine/clip")
+    assert clip is not None
+    video = clip.find("video")
+    assert video is not None and video.find("audio") is not None
+    assert clip.find("asset-clip") is None  # lane 付き (接続クリップ) で、範囲の外
+    assert [r["name"] for r in result["removed_connected"]] == ["overlay"]
+    # クリップの中で見える素材の位置も元と同じ
+    assert _t(clip, "start") == 11 + 3 and _t(clip, "duration") == 2
+
+
+def test_connected_clip_with_lane_inside_a_clip_is_kept_when_inside(projects_dir):
+    name = _clip_with_content(projects_dir)
+    result = _cut(path=name, ranges=[{"start": "6", "end": "9"}], pad_before_s=0, pad_after_s=0)
+    clip = _seq(projects_dir / result["output"]).find("spine/clip")
+    assert clip is not None
+    assert clip.find("video") is not None and clip.find("asset-clip") is not None
+    assert result["removed_connected"] == []
+
+
+def test_media_basis_on_a_clip_without_a_file_is_refused(projects_dir):
+    name = _clip_with_content(projects_dir)
+    with pytest.raises(FcpAssistError, match="動画ファイルを直接使うクリップではありません"):
+        _cut(path=name, ranges=[{"start": "14", "end": "16"}], time_basis="media", clip_index=0)
+
+
+def test_padding_limit_is_checked_in_the_core_too(projects_dir):
+    from fcp_assist_mcp.fcpxml import cuts
+
+    root = _root(projects_dir / "sample_basic.fcpxml")
+    with pytest.raises(FcpAssistError, match="余白"):
+        cuts.build_rough_cut(
+            root, [cuts.CutRange(Fraction(1), Fraction(2))], pad_before=Fraction(61)
+        )
+
+
+def test_events_left_empty_are_removed(projects_dir):
+    """ほかのプロジェクトだけが入っていたイベントは、空のまま残さない。"""
+    text = (projects_dir / "sample_basic.fcpxml").read_text()
+    text = text.replace(
+        "    </library>",
+        '        <event name="Other Event"><project name="Other">'
+        '<sequence format="r1" duration="0s"><spine/></sequence></project></event>\n'
+        "    </library>",
+        1,
+    )
+    (projects_dir / "two_events.fcpxml").write_text(text)
+    result = _cut(path="two_events.fcpxml", ranges=[{"start": "1", "end": "2"}], project="Game 1")
+    events = _root(projects_dir / result["output"]).findall(".//event")
+    assert [e.get("name") for e in events] == ["Example Event"]

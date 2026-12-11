@@ -494,3 +494,21 @@ def test_speed_strings_must_be_plain_decimal_numbers(projects_dir, bad):
         service.apply_slowmo_file(
             "sample_30p.fcpxml", [{"start": "3", "end": "4", "speed_percent": bad}]
         )
+
+
+def test_media_basis_adds_the_asset_start_timecode(projects_dir):
+    """素材が 01:00:00:00 から始まっても、動画ファイルの先頭からの秒で指定できる。"""
+    text = (projects_dir / "sample_30p.fcpxml").read_text()
+    text = text.replace('name="clip30" start="0s"', 'name="clip30" start="3600s"', 1)
+    text = text.replace('start="33000/3000s"', 'start="10833000/3000s"', 1)
+    (projects_dir / "tc_asset.fcpxml").write_text(text)
+    # スローは素材の開始時間が 0 でない素材にまだ対応していない (未対応として拒否)。
+    # ただし素材の時間での指定は、正しくクリップの範囲内と判断され、同じ理由で止まること
+    for kwargs in ({}, {"time_basis": "media", "clip_index": 0}):
+        start, end = ("3", "5") if not kwargs else ("14", "16")
+        with pytest.raises(FcpAssistError, match="素材の開始時間が 0 ではない"):
+            service.apply_slowmo_file("tc_asset.fcpxml", [{"start": start, "end": end}], **kwargs)
+    with pytest.raises(FcpAssistError, match="使われている範囲 \\(11〜21 秒\\)"):
+        service.apply_slowmo_file(
+            "tc_asset.fcpxml", [{"start": "3600", "end": "3601"}], time_basis="media", clip_index=0
+        )
