@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import math
+import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .analysis import peaks
-from .analysis.ffmpeg import SAMPLE_RATE, stream_pcm
+from .analysis import motion, peaks
+from .analysis.ffmpeg import SAMPLE_RATE, grab_frame, stream_gray_frames, stream_pcm
 from .errors import FcpAssistError
 from .fcpxml import document, markers, reader, slowmo
 from .fcpxml.timecode import parse_user_time
@@ -120,8 +124,10 @@ def analyze_audio_peaks_file(
     media, display = resolve_media_file(path, media_roots())
 
     builder = peaks.EnvelopeBuilder()
-    for chunk in stream_pcm(media, start=start_s, duration=duration_s):
-        builder.feed(chunk)
+    # 途中で例外が起きても ffmpeg をすぐ終わらせるため、読み取り側を必ず閉じる
+    with contextlib.closing(stream_pcm(media, start=start_s, duration=duration_s)) as chunks:
+        for chunk in chunks:
+            builder.feed(chunk)
     if builder.samples == 0:
         raise FcpAssistError(
             "音声を読み取れませんでした (指定した区間に音声がありません)。",
@@ -159,6 +165,262 @@ def analyze_audio_peaks_file(
             "score_db は、周囲の音量よりどれだけ大きいか。rank は 1 が最も大きい。"
         ),
     }
+
+
+MAX_SEGMENTS = 1800  # これを超えると、区間ごとの一覧は返さない (返答が長くなりすぎるため)
+
+
+def _check_range(start_s: float | None, duration_s: float | None) -> None:
+    if start_s is not None and start_s < 0:
+        raise FcpAssistError("start_s が負です。", hint="0 以上の秒数を指定してください。")
+    if duration_s is not None and duration_s <= 0:
+        raise FcpAssistError("duration_s が 0 以下です。", hint="1 以上の秒数を指定してください。")
+
+
+def analyze_motion_file(
+    path: str,
+    *,
+    genre: str = "softball",
+    segment_s: float | None = None,
+    top: int | None = None,
+    start_s: float | None = None,
+    duration_s: float | None = None,
+) -> dict[str, Any]:
+    """動画の区間ごとの動きの量と、場面の切り替わりを返す。動画は変更しない。
+
+    返す時刻は動画の先頭からの秒 (タイムライン上の時刻ではない)。
+    """
+    _check_range(start_s, duration_s)
+    params = motion.get_params(genre, segment_s=segment_s, top=top)
+    media, display = resolve_media_file(path, media_roots())
+
+    builder = motion.MotionBuilder()
+    frames = stream_gray_frames(
+        media,
+        fps=params.fps,
+        width=motion.FRAME_WIDTH,
+        height=motion.FRAME_HEIGHT,
+        start=start_s,
+        duration=duration_s,
+    )
+    with contextlib.closing(frames) as chunks:  # 途中で例外が起きても ffmpeg をすぐ終わらせる
+        for chunk in chunks:
+            builder.feed(chunk)
+    if builder.frames == 0:
+        raise FcpAssistError(
+            "映像を読み取れませんでした (指定した区間に映像がありません)。",
+            hint="start_s と duration_s が動画の長さの範囲内か確認してください。",
+        )
+    offset = start_s or 0.0
+    values, change = builder.finish()
+    found, scenes = motion.summarize(values, change, params)
+
+    def _row(seg: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "start": f"{offset + seg['start_s']:.3f}",
+            "end": f"{offset + seg['end_s']:.3f}",
+            "motion": round(seg["motion"], 2),
+            "peak": round(seg["peak"], 2),
+            "scene_change": seg["scene_change"],
+        }
+
+    rows = [_row(seg) for seg in found]
+    order = sorted(range(len(found)), key=lambda i: -found[i]["motion"])
+    top_rows = [{"rank": r, **rows[i]} for r, i in enumerate(order[: params.top], start=1)]
+    result: dict[str, Any] = {
+        "media": display,
+        "genre": genre,
+        "analyzed": {"start": f"{offset:.3f}", "seconds": round(builder.frames / params.fps, 3)},
+        "params": {"segment_s": params.segment_s, "fps": params.fps},
+        "top": top_rows,
+        "scene_changes": [f"{offset + t:.3f}" for t in scenes],
+        "segment_count": len(rows),
+        "note": (
+            "時刻は動画の先頭からの秒 (タイムライン上の時刻ではありません)。"
+            "motion は 1 つ前の画像との明るさの差の平均 (0〜100)、peak はその区間での最大。"
+            "カメラの揺れや振りも動きに数えます。scene_change は場面の切り替わりを含む区間。"
+        ),
+    }
+    if len(rows) <= MAX_SEGMENTS:
+        result["segments"] = rows
+    else:
+        result["segments_omitted"] = (
+            f"区間が {len(rows)} 個あり多すぎるため、一覧を省略しました。"
+            "segment_s を大きくするか、start_s と duration_s で範囲を絞ってください。"
+        )
+    return result
+
+
+MAX_FRAMES = 60  # 1 回で取り出す画像の上限
+MAX_INLINE_IMAGES = 24  # 返答に直接含める画像の上限
+MAX_INLINE_BYTES = 8 * 1024 * 1024
+FRAMES_DIR_SUFFIX = "frames"
+
+
+@dataclass
+class FramesResult:
+    summary: dict[str, Any]
+    images: list[tuple[bytes, str]]  # 返答に含める画像 (バイト列, 形式)
+
+
+def _frame_times(start: float, end: float, count: int) -> list[float]:
+    if count == 1 or end <= start:
+        return [round((start + end) / 2, 3)]
+    step = (end - start) / (count - 1)
+    return [round(start + step * i, 3) for i in range(count)]
+
+
+def _new_frames_dir(root_dir: Path, media: Path) -> Path:
+    """許可フォルダの直下に、出力用の新しいフォルダを作る。既存のもの (リンクを含む) は使わない。"""
+    stem = media.stem[:100] or "video"
+    names = [f"{stem}.{FRAMES_DIR_SUFFIX}"]
+    names += [f"{stem}.{FRAMES_DIR_SUFFIX}-{n}" for n in range(2, 100)]
+    for name in names:
+        candidate = root_dir / name
+        try:
+            os.mkdir(candidate, 0o755)  # 既にあれば (シンボリックリンクでも) FileExistsError
+        except FileExistsError:
+            continue
+        except OSError:
+            raise FcpAssistError(
+                "画像を保存するフォルダを作れませんでした。",
+                hint=f"{root_dir.name} フォルダの書き込み権限と空き容量を確認してください。",
+            ) from None
+        return candidate
+    raise FcpAssistError(
+        "画像を保存するフォルダ名の空きが見つかりません。",
+        hint=f"許可フォルダ内の古い *.{FRAMES_DIR_SUFFIX}* フォルダを整理してください。",
+    )
+
+
+def _remove_partial(out_dir: Path | None, written: list[Path]) -> None:
+    """途中で失敗したとき、このツールが書いたファイルと、作ったフォルダだけを消す。
+
+    ほかのファイルが入っていれば (誰かが置いた場合)、フォルダは消さずに残す。
+    """
+    for path in written:
+        with contextlib.suppress(OSError):
+            path.unlink()
+    if out_dir is not None:
+        with contextlib.suppress(OSError):
+            out_dir.rmdir()  # 空でなければ OSError になり、消さない
+
+
+def extract_frames_file(
+    path: str,
+    range_inputs: list[dict[str, Any]],
+    *,
+    frames_per_range: int = 3,
+    width: int = 640,
+    include_images: bool = True,
+) -> FramesResult:
+    """指定した区間 (動画の先頭からの秒) の画像を取り出し、許可フォルダの中に新しく保存する。
+
+    動画は変更しない。保存先は FCP_PROJECTS_DIR の直下に新しく作るフォルダ
+    (<動画名>.frames, -2, -3 ...)。既存のファイルやフォルダには書き込まない。
+    """
+    if not range_inputs:
+        raise FcpAssistError(
+            "範囲が指定されていません。", hint="1 つ以上の範囲を指定してください。"
+        )
+    if frames_per_range < 1:
+        raise FcpAssistError(
+            "frames_per_range は 1 以上にしてください。", hint="既定は 1 区間あたり 3 枚です。"
+        )
+    ranges: list[tuple[float, float]] = []
+    for number, item in enumerate(range_inputs, start=1):
+        try:
+            start = float(item["start"])
+            end = float(item["end"])
+        except (KeyError, TypeError, ValueError):
+            raise FcpAssistError(
+                f"{number} 件目: 範囲の形式が不正です。",
+                hint='各範囲は {"start": 秒, "end": 秒} の形で指定してください。',
+            ) from None
+        if not (math.isfinite(start) and math.isfinite(end)) or start < 0 or end < start:
+            raise FcpAssistError(
+                f"{number} 件目: 範囲が不正です (start={start}, end={end})。",
+                hint="0 以上で、end が start 以上になるように指定してください。",
+            )
+        ranges.append((start, end))
+    planned = [
+        (n, t) for n, (a, b) in enumerate(ranges, 1) for t in _frame_times(a, b, frames_per_range)
+    ]
+    if len(planned) > MAX_FRAMES:
+        raise FcpAssistError(
+            f"取り出す画像が多すぎます ({len(planned)} 枚。上限は {MAX_FRAMES} 枚)。",
+            hint="範囲の数か frames_per_range を減らしてください。",
+        )
+
+    root_dir = allowed_root()
+    media, display = resolve_media_file(path, media_roots())
+
+    # 1 枚ずつ取り出して、すぐ保存する (全部の画像を同時にメモリに持たない)。
+    # 保存先フォルダは、最初の 1 枚が取り出せたときに作る (1 枚も無ければ作らない)。
+    # 途中で失敗したら、このツールが作ったファイルとフォルダだけを消して、何も残さない。
+    out_dir: Path | None = None
+    written: list[Path] = []
+    frames: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    images: list[tuple[bytes, str]] = []
+    inline_bytes = 0
+    try:
+        for number, at in planned:
+            frame = grab_frame(media, at, width=width)
+            if frame is None:
+                skipped.append(
+                    {"range": number, "time": f"{at:.3f}", "reason": "この位置に映像がありません"}
+                )
+                continue
+            data, fmt = frame
+            if out_dir is None:
+                out_dir = _new_frames_dir(root_dir, media)
+            ext = "jpg" if fmt == "jpeg" else fmt
+            dest = out_dir / f"{len(frames) + 1:02d}-range{number:02d}-{at:.3f}s.{ext}"
+            try:
+                write_new_file(dest, data, 0o644)
+            except OSError:
+                raise FcpAssistError(
+                    "画像を保存できませんでした。",
+                    hint="保存先のフォルダの書き込み権限と空き容量を確認してください。",
+                ) from None
+            written.append(dest)
+            included = (
+                include_images
+                and len(images) < MAX_INLINE_IMAGES
+                and inline_bytes + len(data) <= MAX_INLINE_BYTES
+            )
+            if included:
+                images.append((data, fmt))
+                inline_bytes += len(data)
+            frames.append(
+                {
+                    "range": number,
+                    "time": f"{at:.3f}",
+                    "file": rel_to_root(dest, root_dir),
+                    "image_included": included,
+                }
+            )
+    except BaseException:
+        _remove_partial(out_dir, written)
+        raise
+    if out_dir is None:
+        raise FcpAssistError(
+            "指定した範囲から画像を 1 枚も取り出せませんでした。",
+            hint="範囲が動画の長さの中に収まっているか確認してください。",
+        )
+    summary = {
+        "media": display,
+        "output_dir": rel_to_root(out_dir, root_dir),
+        "count": len(frames),
+        "frames": frames,
+        "skipped": skipped,
+        "note": (
+            "時刻は動画の先頭からの秒。画像は保存先フォルダに新しく作り、動画は変更していません。"
+            "image_included が true の画像は、この返答の後ろに、frames の順で付いています。"
+        ),
+    }
+    return FramesResult(summary=summary, images=images)
 
 
 def apply_slowmo_file(
