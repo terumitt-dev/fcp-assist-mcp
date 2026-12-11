@@ -357,6 +357,7 @@ def _prune_children(
     マーカーは kept の中のものだけを残す。接続クリップ (字幕や BGM) は、allowed の中に
     収まるものだけを残し (親の端をまたいでもよい)、その音声も allowed の中までにする。
     はみ出すものを残すと、除いた区間の映像や音声が、新しいタイムラインで別のカットに重なる。
+    接続クリップがさらに接続クリップを持つときは、同じ判定を入れ子の中にも行う。
     keep_markers が真なら、マーカーはすべて残す (クリップを丸ごと使うとき)。
     """
     start, end = kept
@@ -376,13 +377,19 @@ def _prune_children(
             # 接続クリップの J/L カットの音声も、残す範囲の中までにする
             # (接続クリップの中の時間 = c_start + (親の中の時間 - c_off))
             c_start = parse_time(child.get("start", "0s"))
-            _fit_audio(
+            c_allowed = (c_start + (allowed[0] - c_off), c_start + (allowed[1] - c_off))
+            _fit_audio(child, c_start, c_dur, c_allowed[0], c_allowed[1], grid)
+            # 接続クリップの接続クリップ (入れ子) も、残す範囲で判定する。
+            # 接続クリップ自身は丸ごと残すので、そのマーカーは外さない
+            _prune_children(
+                root,
                 child,
-                c_start,
-                c_dur,
-                c_start + (allowed[0] - c_off),
-                c_start + (allowed[1] - c_off),
+                child,
+                (c_start, c_start + c_dur),
+                c_allowed,
                 grid,
+                dropped,
+                keep_markers=True,
             )
         elif (
             child.tag == "spine"

@@ -297,6 +297,46 @@ def test_connected_clip_split_audio_is_cut_at_the_range_edge(projects_dir):
     assert _t(overlay, "audioStart") == 0 and _t(overlay, "audioDuration") == 3
 
 
+_NESTED = (
+    '<asset-clip ref="r2" lane="1" offset="0s" name="nested" start="0s" duration="10s"'
+    ' format="r1" tcFormat="NDF"/>'
+)
+
+
+def _overlay_with_nested(projects_dir: Path, nested: str) -> str:
+    """overlay (2〜4 秒) に、さらに接続クリップ (入れ子) を付けたファイルを作る。"""
+    text = (projects_dir / "sample_connected.fcpxml").read_text()
+    marker = '<marker start="12/24s" duration="1/24s" value="overlay marker"/>'
+    assert text.count(marker) == 1
+    (projects_dir / "nested.fcpxml").write_text(text.replace(marker, marker + nested, 1))
+    return "nested.fcpxml"
+
+
+def test_nested_connected_clip_sticking_out_is_removed(projects_dir):
+    """接続クリップの接続クリップも、残す範囲からはみ出せば外して報告する。"""
+    path = _overlay_with_nested(projects_dir, _NESTED)  # 元のタイムラインの 2〜12 秒
+    result = _cut(
+        path=path,
+        ranges=[{"start": "0", "end": "5"}, {"start": "15", "end": "20"}],
+        pad_before_s=0,
+        pad_after_s=0,
+    )
+    assert [(r["name"], r["parent"]) for r in result["removed_connected"]] == [
+        ("nested", "overlay")
+    ]
+    overlay = _seq(projects_dir / result["output"]).find("spine/asset-clip/asset-clip")
+    assert overlay is not None and overlay.find("asset-clip") is None
+    assert overlay.find("marker") is not None  # overlay 自身のマーカーは残る
+
+
+def test_nested_connected_clip_inside_the_range_is_kept(projects_dir):
+    path = _overlay_with_nested(projects_dir, _NESTED.replace('duration="10s"', 'duration="2s"'))
+    result = _cut(path=path, ranges=[{"start": "0", "end": "5"}], pad_before_s=0, pad_after_s=0)
+    assert result["removed_connected"] == []
+    overlay = _seq(projects_dir / result["output"]).find("spine/asset-clip/asset-clip")
+    assert overlay is not None and overlay.find("asset-clip") is not None
+
+
 def test_transitions_are_not_copied(projects_dir):
     result = _cut(path="sample_connected.fcpxml", ranges=[{"start": "8", "end": "12"}])
     spine = _seq(projects_dir / result["output"]).find("spine")
