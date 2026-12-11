@@ -1,0 +1,330 @@
+"""見せ場の候補の範囲だけを残した、粗編集のプロジェクトを作る (P4)。
+
+元のプロジェクトのタイムラインから、指定した範囲を時間順に切り出して、つなげた新しい
+プロジェクトにする。
+
+    元:   [ クリップA          ][ クリップB              ]
+             ^^^^^         ^^^^^^^^^^        ^^^^       (残す範囲)
+    後:   [A の一部][A の一部][B の一部][B の一部]
+
+- クリップの中身 (素材、音声、エフェクト) はそのまま複製し、使う範囲 (start と duration) と
+  置く位置 (offset) だけを変える。音声と映像は同じクリップの中にあるので、ずれない。
+- クリップの中の時刻 (マーカー、キーフレームなど) は素材の時間で書かれているので、変えずに済む。
+  範囲の外になるマーカーは外す。
+- 時間はすべて分数 (Fraction) で計算し、境界はフレームに揃える。
+- 対応していない構造 (速度変更したクリップ、オーディション) にかかる範囲は、理由つきで拒否する。
+  トランジションと、範囲からはみ出す接続クリップ (字幕、BGM など) は外し、結果に一覧で返す。
+"""
+
+from __future__ import annotations
+
+import copy
+import xml.etree.ElementTree as ET  # noqa: S405
+from dataclasses import dataclass
+from fractions import Fraction
+from typing import Any
+
+from ..errors import FcpAssistError
+from .timecode import format_time, format_time_on_grid, parse_time, snap_to_frame
+from .timeline import MARKER_TAGS, SequenceInfo, has_time_remap, pick_sequence
+
+MAX_RANGES_PER_CALL = 500
+# 範囲を持つ (start と duration で区間を表す) マーカー類。範囲に合わせて切り詰める。
+_RANGED_MARKER_TAGS = frozenset({"keyword", "rating", "analysis-marker"})
+# クリップの子要素で、接続されたもの (offset で位置を持つ)。範囲に収まるものだけ残す。
+_CONNECTED_TAGS = frozenset(
+    {
+        "asset-clip",
+        "clip",
+        "video",
+        "audio",
+        "title",
+        "ref-clip",
+        "mc-clip",
+        "sync-clip",
+        "gap",
+        "caption",
+        "audition",
+        "live-drawing",
+    }
+)
+
+
+@dataclass(frozen=True)
+class CutRange:
+    """残したい範囲。start / end は、タイムライン先頭からの時間か、素材の時間。"""
+
+    start: Fraction
+    end: Fraction
+
+
+def build_rough_cut(
+    root: ET.Element,
+    ranges: list[CutRange],
+    project_name: str | None = None,
+    *,
+    pad_before: Fraction = Fraction(1),
+    pad_after: Fraction = Fraction(1),
+    time_basis: str = "timeline",
+    clip_index: int | None = None,
+    new_name: str | None = None,
+) -> dict[str, Any]:
+    """root (FCPXML) の対象プロジェクトを、範囲だけをつないだ新しいプロジェクトに置き換える。
+
+    root は呼び出し側が読み込んだ複製。1 件でも失敗したら例外にし、呼び出し側は保存しない。
+    出力のファイルには、新しいプロジェクトだけを残す (取り込んだときに元のプロジェクトが
+    二重にならないように)。
+    """
+    if not ranges:
+        raise FcpAssistError("残す範囲がありません。", hint="ranges を 1 件以上指定してください。")
+    if len(ranges) > MAX_RANGES_PER_CALL:
+        raise FcpAssistError(
+            f"範囲が多すぎます ({len(ranges)} 件)。",
+            hint=f"1 回あたり {MAX_RANGES_PER_CALL} 件までです。",
+        )
+    if pad_before < 0 or pad_after < 0:
+        raise FcpAssistError("前後の余白は 0 以上にしてください。")
+    if time_basis not in ("timeline", "media"):
+        raise FcpAssistError(
+            f"time_basis が不正です: {time_basis!r}",
+            hint='"timeline" か "media" を指定してください。',
+        )
+
+    seq = pick_sequence(root, project_name)
+    windows = _plan(seq, ranges, pad_before, pad_after, time_basis, clip_index)
+
+    new_spine = ET.Element("spine")
+    pieces_info: list[dict[str, Any]] = []
+    dropped: list[dict[str, Any]] = []
+    cursor = Fraction(0)  # 新しいタイムラインでの位置 (先頭からの時間)
+    items = [c for c in seq.spine if c.tag != "transition"]
+    for number, (t0, t1) in enumerate(windows, start=1):
+        a, b = seq.tc_start + t0, seq.tc_start + t1
+        new_start = cursor
+        for item in items:
+            offset = parse_time(item.get("offset", "0s"))
+            duration = parse_time(item.get("duration", "0s"))
+            lo, hi = max(a, offset), min(b, offset + duration)
+            if lo >= hi:
+                continue
+            _check_supported(item, t0, t1)
+            piece = _trim(item, offset, lo, hi, seq.tc_start + cursor, seq, dropped)
+            new_spine.append(piece)
+            cursor += hi - lo
+        if cursor == new_start:  # 範囲がタイムラインの外 (クリップが無い)
+            raise FcpAssistError(
+                f"{format_time(t0)}〜{format_time(t1)} の範囲にクリップがありません。",
+                hint=f"範囲は 0 〜 {format_time(seq.duration)} です (fcp_read_timeline で確認)。",
+            )
+        pieces_info.append(
+            {
+                "number": number,
+                "source_start": round(float(t0), 3),
+                "source_end": round(float(t1), 3),
+                "new_start": round(float(new_start), 3),
+                "new_end": round(float(cursor), 3),
+            }
+        )
+
+    transitions = sum(1 for c in seq.spine if c.tag == "transition")
+    name = new_name or f"{seq.project_name} 粗編集"
+    _replace_project(root, seq, new_spine, cursor, name)
+    return {
+        "project": name,
+        "ranges": pieces_info,
+        "duration_seconds": round(float(cursor), 3),
+        "source_duration_seconds": round(float(seq.duration), 3),
+        "removed_transitions": transitions,
+        "removed_connected": dropped,
+    }
+
+
+def _plan(
+    seq: SequenceInfo,
+    ranges: list[CutRange],
+    pad_before: Fraction,
+    pad_after: Fraction,
+    time_basis: str,
+    clip_index: int | None,
+) -> list[tuple[Fraction, Fraction]]:
+    """範囲を、タイムライン先頭からのフレーム境界の (開始, 終わり) にし、重なりをまとめる。"""
+    fd = seq.frame_duration
+    shift = Fraction(0)
+    lower, upper = Fraction(0), seq.duration
+    if time_basis == "media":
+        children = list(seq.spine)
+        if clip_index is None:
+            raise FcpAssistError(
+                "time_basis が media のときは、clip_index が必要です。",
+                hint="fcp_read_timeline の index (spine 直下の位置) を指定してください。",
+            )
+        if not 0 <= clip_index < len(children) or children[clip_index].tag == "transition":
+            raise FcpAssistError(f"clip_index {clip_index} にクリップがありません。")
+        clip = children[clip_index]
+        if has_time_remap(clip):
+            raise FcpAssistError(
+                "速度変更されたクリップは、素材の時間からの換算ができません。",
+                hint='time_basis を "timeline" にして、タイムラインの時刻で指定してください。',
+            )
+        # 素材の時刻 s は、タイムラインでは (offset - tcStart) + (s - start)
+        shift = parse_time(clip.get("offset", "0s")) - seq.tc_start
+        shift -= parse_time(clip.get("start", "0s"))
+        # このクリップで使われている部分の外は、タイムラインでは別のクリップの上になる。
+        # 別の素材を切り出さないよう、範囲 (余白を含む) をこのクリップの中に収める。
+        lower = parse_time(clip.get("offset", "0s")) - seq.tc_start
+        upper = lower + parse_time(clip.get("duration", "0s"))
+
+    windows: list[tuple[Fraction, Fraction]] = []
+    for number, item in enumerate(ranges, start=1):
+        if item.end <= item.start:
+            raise FcpAssistError(
+                f"{number} 件目: 終わりが開始より後ではありません。",
+                hint="end を start より大きくしてください。",
+            )
+        start = max(lower, item.start + shift - pad_before)
+        end = min(upper, item.end + shift + pad_after)
+        if end <= start:
+            if time_basis == "media":
+                used0, used1 = lower - shift, upper - shift
+                raise FcpAssistError(
+                    f"{number} 件目: 指定した素材の範囲は、このクリップで使われている範囲"
+                    f" ({float(used0):g}〜{float(used1):g} 秒) の外です。",
+                    hint="clip_index が、分析した動画のクリップを指しているか確認してください。",
+                )
+            raise FcpAssistError(
+                f"{number} 件目: 範囲がタイムラインの外です。",
+                hint=f"範囲は 0 〜 {float(seq.duration):g} 秒です (fcp_read_timeline で確認)。",
+            )
+        t0 = snap_to_frame(start, fd)
+        t1 = -snap_to_frame(-end, fd)  # 切り上げ (範囲を削らない)
+        windows.append((max(t0, snap_to_frame(lower, fd)), min(t1, upper)))
+
+    windows.sort()
+    merged: list[tuple[Fraction, Fraction]] = []
+    for t0, t1 in windows:
+        if merged and t0 <= merged[-1][1]:  # 重なる・接する範囲は 1 つにする
+            merged[-1] = (merged[-1][0], max(merged[-1][1], t1))
+        else:
+            merged.append((t0, t1))
+    return merged
+
+
+def _check_supported(item: ET.Element, t0: Fraction, t1: Fraction) -> None:
+    where = f"{float(t0):g}〜{float(t1):g} 秒の範囲"
+    name = item.get("name", "")
+    if has_time_remap(item):
+        raise FcpAssistError(
+            f"{where}に、速度を変えたクリップ「{name}」があります (未対応)。",
+            hint="速度変更のないクリップの範囲を指定してください。",
+        )
+    if item.tag == "audition":
+        raise FcpAssistError(
+            f"{where}に、オーディション「{name}」があります (未対応)。",
+            hint="FCP でオーディションを確定してから書き出してください。",
+        )
+
+
+def _trim(
+    item: ET.Element,
+    offset: Fraction,
+    lo: Fraction,
+    hi: Fraction,
+    new_offset: Fraction,
+    seq: SequenceInfo,
+    dropped: list[dict[str, Any]],
+) -> ET.Element:
+    """item の、タイムラインの [lo, hi) の部分を複製し、new_offset に置く。"""
+    grid = seq.timebase
+    source_start = parse_time(item.get("start", "0s"))
+    start = source_start + (lo - offset)  # クリップの中の時間 (素材の時間) での開始
+    end = start + (hi - lo)
+
+    piece = copy.deepcopy(item)
+    piece.set("offset", format_time_on_grid(new_offset, grid))
+    piece.set("start", format_time_on_grid(start, grid))
+    piece.set("duration", format_time_on_grid(hi - lo, grid))
+
+    for child in list(piece):
+        if child.tag in MARKER_TAGS:
+            _keep_marker(piece, child, start, end, grid)
+        elif child.tag in _CONNECTED_TAGS:
+            c_off = parse_time(child.get("offset", "0s"))
+            c_end = c_off + parse_time(child.get("duration", "0s"))
+            if not (start <= c_off and c_end <= end):
+                piece.remove(child)
+                _note_dropped(dropped, child, item, "残す範囲からはみ出すため")
+        elif child.tag == "spine":  # 接続したストーリーライン (複数のクリップのまとまり)
+            piece.remove(child)
+            _note_dropped(dropped, child, item, "接続したストーリーラインは未対応のため")
+    if len(piece) == 0:  # 見た目の整形: 子要素がすべて外れたら、空の要素にする
+        piece.text = None
+    return piece
+
+
+def _keep_marker(
+    parent: ET.Element, marker: ET.Element, start: Fraction, end: Fraction, grid: int
+) -> None:
+    m_text = marker.get("start")
+    if m_text is None:
+        return
+    m_start = parse_time(m_text)
+    if marker.tag in _RANGED_MARKER_TAGS and marker.get("duration") is not None:
+        m_end = m_start + parse_time(marker.get("duration", "0s"))
+        lo, hi = max(m_start, start), min(m_end, end)
+        if lo >= hi:
+            parent.remove(marker)
+            return
+        marker.set("start", format_time_on_grid(lo, grid))
+        marker.set("duration", format_time_on_grid(hi - lo, grid))
+        return
+    if not start <= m_start < end:
+        parent.remove(marker)
+
+
+def _note_dropped(
+    dropped: list[dict[str, Any]], child: ET.Element, item: ET.Element, reason: str
+) -> None:
+    entry = {
+        "kind": child.tag,
+        "name": child.get("name", ""),
+        "parent": item.get("name", ""),
+        "reason": reason,
+    }
+    if entry not in dropped:
+        dropped.append(entry)
+
+
+def _replace_project(
+    root: ET.Element, seq: SequenceInfo, spine: ET.Element, duration: Fraction, name: str
+) -> None:
+    """対象のプロジェクトを新しいものに置き換え、ほかのプロジェクトは出力から外す。"""
+    old_spine = seq.spine
+    spine.text = old_spine.text
+    spine.tail = old_spine.tail
+    children = list(spine)
+    if children:  # 見た目の整形 (意味は変わらない): 元の字下げにそろえる
+        inner = old_spine[0].tail if len(old_spine) else old_spine.text
+        for child in children:
+            child.tail = inner
+        children[-1].tail = old_spine[-1].tail if len(old_spine) else old_spine.text
+    index = list(seq.element).index(old_spine)
+    seq.element.remove(old_spine)
+    seq.element.insert(index, spine)
+    seq.element.set("duration", format_time_on_grid(duration, seq.timebase))
+
+    target = None
+    # 先に一覧にしてから外す (たどっている途中で木を変えない)
+    found = [
+        (parent, child) for parent in root.iter() for child in parent if child.tag == "project"
+    ]
+    for parent, child in found:
+        if child.find("sequence") is seq.element:
+            target = child
+        else:
+            parent.remove(child)
+    if target is None:  # pragma: no cover (pick_sequence が見つけたプロジェクトは必ずある)
+        raise FcpAssistError("プロジェクトが見つかりません。")
+    target.set("name", name)
+    # 元のプロジェクトと同じものだと FCP に思われないよう、識別子は外す
+    for key in ("uid", "id"):
+        target.attrib.pop(key, None)

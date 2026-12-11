@@ -12,7 +12,7 @@ from typing import Any
 from .analysis import motion, peaks
 from .analysis.ffmpeg import SAMPLE_RATE, grab_frame, stream_gray_frames, stream_pcm
 from .errors import FcpAssistError
-from .fcpxml import document, markers, reader, slowmo
+from .fcpxml import cuts, document, markers, reader, slowmo
 from .fcpxml.timecode import parse_user_time
 from .security import (
     allowed_root,
@@ -499,6 +499,92 @@ def apply_slowmo_file(
             "元のファイルは変更していません。FCP で取り込む前に、バックアップを取ってください。"
             "スローの範囲は、速度に合わせてフレーム単位に調整しています "
             "(source_range が実際の範囲)。"
+        ),
+    }
+
+
+def cut_by_candidates_file(
+    path: str,
+    range_inputs: list[dict[str, Any]],
+    project: str | None = None,
+    *,
+    pad_before_s: str | float = 1,
+    pad_after_s: str | float = 1,
+    time_basis: str = "timeline",
+    clip_index: int | None = None,
+    name: str | None = None,
+) -> dict[str, Any]:
+    """候補の範囲だけをつないだ粗編集のプロジェクトを、新しい FCPXML として保存する。
+
+    元のファイルは変更しない。
+    """
+    root_dir = allowed_root()
+    file_path, source = resolve_fcpxml_file(path, root_dir)
+
+    ranges: list[cuts.CutRange] = []
+    for number, item in enumerate(range_inputs, start=1):
+        if not isinstance(item, dict):
+            raise FcpAssistError(
+                f"{number} 件目: 範囲の形式が不正です。",
+                hint='各範囲は {"start": ..., "end": ...} の形で指定してください。',
+            )
+        try:
+            start = parse_user_time(str(item["start"]))
+            end = parse_user_time(str(item["end"]))
+        except KeyError as exc:
+            raise FcpAssistError(
+                f"{number} 件目: {exc.args[0]} が指定されていません。",
+                hint='各範囲は {"start": ..., "end": ...} の形で指定してください。',
+            ) from None
+        if start < 0:
+            raise FcpAssistError(f"{number} 件目: 開始が負の時刻です。")
+        ranges.append(cuts.CutRange(start=start, end=end))
+    pad_before = parse_user_time(str(pad_before_s))
+    pad_after = parse_user_time(str(pad_after_s))
+    if name is not None and not name.strip():
+        raise FcpAssistError("name が空です。", hint="新しいプロジェクトの名前を指定してください。")
+
+    doc = document.load(file_path)
+    result = cuts.build_rough_cut(
+        doc.root,
+        ranges,
+        project,
+        pad_before=pad_before,
+        pad_after=pad_after,
+        time_basis=time_basis,
+        clip_index=clip_index,
+        new_name=name.strip() if name else None,
+    )
+    data = document.dump(doc)
+
+    mode = file_path.stat().st_mode & 0o666
+    saved: Path | None = None
+    for candidate in unique_output_path(source, "roughcut"):
+        try:
+            write_new_file(candidate, data, mode)
+        except FileExistsError:
+            continue
+        except OSError:
+            raise FcpAssistError(
+                "出力ファイルを保存できませんでした。",
+                hint="保存先のフォルダの書き込み権限と空き容量を確認してください。",
+            ) from None
+        saved = candidate
+        break
+    if saved is None:
+        raise FcpAssistError(
+            "出力ファイル名の空きが見つかりません。",
+            hint="フォルダ内の古い出力ファイル (*.roughcut*.fcpxml) を整理してください。",
+        )
+    return {
+        "output": rel_to_root(saved, root_dir),
+        **result,
+        "note": (
+            "元のファイルは変更していません。出力には新しいプロジェクトだけが入っています。"
+            "範囲は前後の余白を足してフレーム単位に揃え、重なる範囲は 1 つにまとめています "
+            "(source_start / source_end が実際に使った範囲)。"
+            "removed_transitions と removed_connected は、粗編集で外したものです。"
+            "FCP で取り込む前に、バックアップを取ってください。"
         ),
     }
 

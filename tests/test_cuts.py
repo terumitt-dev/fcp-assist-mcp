@@ -1,0 +1,333 @@
+"""見せ場の候補の範囲だけを残す粗編集 (cut_by_candidates)。"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import xml.etree.ElementTree as ET  # noqa: S405
+from fractions import Fraction
+from pathlib import Path
+
+import pytest
+from mcp.types import TextContent
+
+from fcp_assist_mcp import server as srv
+from fcp_assist_mcp import service
+from fcp_assist_mcp.errors import FcpAssistError
+from fcp_assist_mcp.fcpxml.timecode import parse_time
+
+FD_2997 = Fraction(1001, 30000)
+
+
+def _root(path: Path) -> ET.Element:
+    return ET.parse(path).getroot()  # noqa: S314 (テストの自作ファイル)
+
+
+def _seq(path: Path) -> ET.Element:
+    seq = _root(path).find(".//sequence")
+    assert seq is not None
+    return seq
+
+
+def _t(element: ET.Element, name: str) -> Fraction:
+    return parse_time(element.get(name, "0s"))
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _source_at(seq: ET.Element, t: Fraction) -> tuple[str, Fraction] | None:
+    """タイムライン先頭から t の位置で見えている素材 (ref と、素材の中の時刻)。"""
+    absolute = _t(seq, "tcStart") + t
+    spine = seq.find("spine")
+    assert spine is not None
+    for item in spine:
+        if item.tag == "transition":
+            continue
+        offset, duration = _t(item, "offset"), _t(item, "duration")
+        if offset <= absolute < offset + duration:
+            return (item.get("ref") or item.tag, _t(item, "start") + (absolute - offset))
+    return None
+
+
+def _assert_in_sync(projects_dir: Path, source: str, output: str, ranges) -> None:
+    """出力の各範囲が、元のタイムラインの同じ素材・同じ時刻を指している (ずれていない)。"""
+    before = _seq(projects_dir / source)
+    after = _seq(projects_dir / output)
+    fd = FD_2997 if "basic" in source else Fraction(1, 24)
+    for r in ranges:
+        src0, new0 = Fraction(r["source_start"]), Fraction(r["new_start"])
+        src0 = round(src0 / fd) * fd
+        new0 = round(new0 / fd) * fd
+        length = round((Fraction(r["source_end"]) - Fraction(r["source_start"])) / fd)
+        for k in (0, 1, length // 2, length - 1):
+            assert _source_at(after, new0 + k * fd) == _source_at(before, src0 + k * fd)
+
+
+def _cut(**kwargs):
+    kwargs.setdefault("path", "sample_basic.fcpxml")
+    return service.cut_by_candidates_file(kwargs.pop("path"), kwargs.pop("ranges"), **kwargs)
+
+
+# --- 基本 -----------------------------------------------------------------------------------
+
+
+def test_rough_cut_keeps_only_the_ranges_in_order_and_in_sync(projects_dir):
+    original = _sha(projects_dir / "sample_basic.fcpxml")
+    result = _cut(ranges=[{"start": "12", "end": "14"}, {"start": "5", "end": "7"}])
+    assert result["output"] == "sample_basic.roughcut.fcpxml"
+    assert _sha(projects_dir / "sample_basic.fcpxml") == original  # 元は変えない
+    # 余白 1 秒を足し、開始はフレーム境界へ切り下げ、終わりは切り上げる (範囲を削らない)
+    assert [(r["source_start"], r["source_end"]) for r in result["ranges"]] == [
+        pytest.approx((3.971, 8.008), abs=0.001),
+        pytest.approx((10.978, 15.015), abs=0.001),
+    ]
+    assert result["duration_seconds"] == pytest.approx(8.075, abs=0.001)
+    _assert_in_sync(projects_dir, "sample_basic.fcpxml", result["output"], result["ranges"])
+
+
+def test_output_timeline_has_no_holes_and_lands_on_frames(projects_dir):
+    result = _cut(ranges=[{"start": "3", "end": "5"}, {"start": "9", "end": "12"}])
+    seq = _seq(projects_dir / result["output"])
+    spine = list(seq.find("spine"))  # type: ignore[arg-type]
+    position = _t(seq, "tcStart")
+    for item in spine:
+        assert _t(item, "offset") == position  # 隙間も重なりもない
+        for name in ("offset", "start", "duration"):
+            assert (_t(item, name) / FD_2997).denominator == 1  # フレーム境界
+        position += _t(item, "duration")
+    assert _t(seq, "duration") == position - _t(seq, "tcStart")
+    # 9〜12 秒は 2 つのクリップの境目 (10.01 秒) をまたぐので、2 つに分かれる
+    assert [i.get("name") for i in spine] == ["game1", "game1", "game2"]
+
+
+def test_output_has_only_the_new_project(projects_dir):
+    result = _cut(ranges=[{"start": "5", "end": "7"}])
+    projects = list(_root(projects_dir / result["output"]).iter("project"))
+    assert [p.get("name") for p in projects] == ["Game 1 粗編集"]
+    assert projects[0].get("uid") is None
+    assert result["project"] == "Game 1 粗編集"
+    named = _cut(ranges=[{"start": "5", "end": "7"}], name="ハイライト")
+    assert named["output"] == "sample_basic.roughcut-2.fcpxml"  # 上書きしない
+    assert [p.get("name") for p in _root(projects_dir / named["output"]).iter("project")] == [
+        "ハイライト"
+    ]
+
+
+def test_overlapping_and_touching_ranges_are_merged(projects_dir):
+    result = _cut(
+        ranges=[
+            {"start": "5", "end": "7"},
+            {"start": "6", "end": "8"},
+            {"start": "10", "end": "11"},
+        ],
+        pad_before_s=0,
+        pad_after_s=1,
+    )
+    # 5〜8 (+1 で 9) と 10〜11 (+1 で 12)。9 と 10 は離れているので 2 つ
+    assert len(result["ranges"]) == 2
+    merged = _cut(
+        ranges=[{"start": "5", "end": "7"}, {"start": "8", "end": "9"}]
+    )  # 余白 1 秒で接する
+    assert len(merged["ranges"]) == 1
+
+
+def test_padding_is_clamped_to_the_timeline(projects_dir):
+    result = _cut(ranges=[{"start": "0.2", "end": "1"}, {"start": "34", "end": "35"}])
+    assert result["ranges"][0]["source_start"] == 0
+    assert result["ranges"][-1]["source_end"] == pytest.approx(35.035, abs=0.001)
+
+
+def test_markers_outside_the_kept_part_are_removed(projects_dir):
+    kept = _cut(ranges=[{"start": "4", "end": "6"}], pad_before_s=0, pad_after_s=0)
+    gone = _cut(ranges=[{"start": "7", "end": "9"}], pad_before_s=0, pad_after_s=0)
+    assert [m.get("value") for m in _root(projects_dir / kept["output"]).iter("marker")] == [
+        "existing marker"
+    ]
+    assert list(_root(projects_dir / gone["output"]).iter("marker")) == []
+
+
+def test_ranged_keywords_are_trimmed_to_the_kept_part(projects_dir):
+    path = projects_dir / "sample_basic.fcpxml"
+    text = path.read_text().replace(
+        '<marker start="150150/30000s"',
+        '<keyword start="0s" duration="300300/30000s" value="打席"/>\n'
+        '<marker start="150150/30000s"',
+    )
+    path.write_text(text)
+    result = _cut(ranges=[{"start": "4", "end": "6"}], pad_before_s=0, pad_after_s=0)
+    clip = _seq(projects_dir / result["output"]).find("spine/asset-clip")
+    assert clip is not None
+    keyword = clip.find("keyword")
+    assert keyword is not None
+    assert _t(keyword, "start") == _t(clip, "start")
+    assert _t(keyword, "duration") == _t(clip, "duration")
+
+
+# --- 素材の時間・開始タイムコード -------------------------------------------------------------
+
+
+def test_media_time_basis_converts_through_the_clip(projects_dir):
+    # クリップは素材の 2 秒目から始まり、タイムラインは 1 時間 (tcStart) から始まる
+    result = _cut(
+        path="sample_tc3600.fcpxml",
+        ranges=[{"start": "5", "end": "7"}],
+        time_basis="media",
+        clip_index=0,
+        pad_before_s=0,
+        pad_after_s=0,
+    )
+    assert (result["ranges"][0]["source_start"], result["ranges"][0]["source_end"]) == (3.0, 5.0)
+    clip = _seq(projects_dir / result["output"]).find("spine/asset-clip")
+    assert clip is not None
+    assert _t(clip, "start") == 5  # 素材の 5 秒目から
+    assert _t(clip, "offset") == 3600  # 新しいタイムラインの先頭 (開始タイムコード)
+    assert _t(clip, "duration") == 2
+
+
+def test_media_range_stays_inside_the_clip(projects_dir):
+    """素材の時間で指定したとき、クリップで使われていない部分 (別のクリップの上) は使わない。"""
+    # sample_basic の 2 つ目のクリップは、素材 game2 の 3.003〜23.023 秒を使っている
+    result = _cut(
+        ranges=[{"start": "20", "end": "30"}],
+        time_basis="media",
+        clip_index=1,
+    )
+    spine = _seq(projects_dir / result["output"]).find("spine")
+    assert spine is not None
+    assert [c.get("name") for c in spine] == ["game2"]  # 後ろの gap は入らない
+    clip = spine[0]
+    assert _t(clip, "start") + _t(clip, "duration") == Fraction(690690, 30000)
+    with pytest.raises(FcpAssistError, match="使われている範囲"):
+        _cut(
+            ranges=[{"start": "0", "end": "1"}],
+            time_basis="media",
+            clip_index=1,
+            pad_before_s=0,
+            pad_after_s=0,
+        )
+
+
+def test_media_basis_needs_a_clip_index(projects_dir):
+    with pytest.raises(FcpAssistError, match="clip_index"):
+        _cut(ranges=[{"start": "5", "end": "7"}], time_basis="media")
+
+
+# --- 接続クリップ・トランジション・速度変更 ---------------------------------------------------
+
+
+def test_connected_clip_inside_the_range_is_kept(projects_dir):
+    result = _cut(
+        path="sample_connected.fcpxml",
+        ranges=[{"start": "1", "end": "5"}],
+        pad_before_s=0,
+        pad_after_s=0,
+    )
+    clip = _seq(projects_dir / result["output"]).find("spine/asset-clip")
+    assert clip is not None
+    overlay = clip.find("asset-clip")
+    assert overlay is not None and overlay.get("name") == "overlay"
+    assert result["removed_connected"] == []
+    assert result["removed_transitions"] == 1
+
+
+def test_connected_clip_sticking_out_is_removed_and_reported(projects_dir):
+    result = _cut(
+        path="sample_connected.fcpxml",
+        ranges=[{"start": "3", "end": "6"}],
+        pad_before_s=0,
+        pad_after_s=0,
+    )
+    clip = _seq(projects_dir / result["output"]).find("spine/asset-clip")
+    assert clip is not None and clip.find("asset-clip") is None
+    assert result["removed_connected"] == [
+        {
+            "kind": "asset-clip",
+            "name": "overlay",
+            "parent": "first",
+            "reason": "残す範囲からはみ出すため",
+        }
+    ]
+    _assert_in_sync(projects_dir, "sample_connected.fcpxml", result["output"], result["ranges"])
+
+
+def test_transitions_are_not_copied(projects_dir):
+    result = _cut(path="sample_connected.fcpxml", ranges=[{"start": "8", "end": "12"}])
+    spine = _seq(projects_dir / result["output"]).find("spine")
+    assert spine is not None
+    assert [c.tag for c in spine] == ["asset-clip", "asset-clip"]
+    _assert_in_sync(projects_dir, "sample_connected.fcpxml", result["output"], result["ranges"])
+
+
+def test_range_over_a_retimed_clip_is_refused(projects_dir):
+    with pytest.raises(FcpAssistError, match="速度を変えたクリップ"):
+        _cut(path="sample_retime.fcpxml", ranges=[{"start": "2", "end": "4"}])
+    assert not list(projects_dir.glob("*.roughcut*"))
+
+
+# --- 入力の誤り ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("ranges", "message"),
+    [
+        ([{"start": "7", "end": "5"}], "終わりが開始より後"),
+        ([{"start": "5", "end": "5"}], "終わりが開始より後"),
+        ([{"start": "100", "end": "110"}], "タイムラインの外"),
+        ([{"start": "-1", "end": "2"}], "負の時刻"),
+        ([{"start": "abc", "end": "2"}], "形式を読めません"),
+        ([{"end": "2"}], "start が指定されていません"),
+    ],
+)
+def test_bad_ranges_are_refused_and_nothing_is_written(projects_dir, ranges, message):
+    with pytest.raises(FcpAssistError, match=message):
+        _cut(ranges=ranges)
+    assert not list(projects_dir.glob("*.roughcut*"))
+
+
+def test_bad_options_are_refused(projects_dir):
+    with pytest.raises(FcpAssistError, match="time_basis"):
+        _cut(ranges=[{"start": "5", "end": "7"}], time_basis="frames")
+    with pytest.raises(FcpAssistError, match="余白"):
+        _cut(ranges=[{"start": "5", "end": "7"}], pad_before_s=-1)
+    with pytest.raises(FcpAssistError, match="name"):
+        _cut(ranges=[{"start": "5", "end": "7"}], name="  ")
+
+
+def test_file_outside_the_allowed_folder_is_refused(projects_dir, tmp_path):
+    outside = tmp_path / "outside.fcpxml"
+    outside.write_bytes((projects_dir / "sample_basic.fcpxml").read_bytes())
+    with pytest.raises(FcpAssistError, match="許可フォルダ"):
+        _cut(path=str(outside), ranges=[{"start": "5", "end": "7"}])
+
+
+# --- MCP -----------------------------------------------------------------------------------
+
+
+def test_cut_tool_is_registered_with_safe_annotations():
+    tools = {t.name: t for t in asyncio.run(srv.server.list_tools())}
+    tool = tools["cut_by_candidates"]
+    assert tool.annotations is not None
+    assert tool.annotations.read_only_hint is False
+    assert tool.annotations.destructive_hint is False
+    assert tool.annotations.open_world_hint is False
+
+
+def test_cut_tool_end_to_end(projects_dir):
+    result = asyncio.run(
+        srv.server.call_tool(
+            "cut_by_candidates",
+            {
+                "path": "sample_basic.fcpxml",
+                "ranges": [{"start": "5", "end": "7"}],
+                "pad_before_s": 0.5,
+                "pad_after_s": 0,
+            },
+        )
+    )
+    content = result.content if hasattr(result, "content") else result
+    data = json.loads(next(c.text for c in content if isinstance(c, TextContent)))
+    assert data["output"] == "sample_basic.roughcut.fcpxml"
+    assert data["ranges"][0]["source_start"] == pytest.approx(4.471, abs=0.001)
