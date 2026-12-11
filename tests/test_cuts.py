@@ -345,6 +345,24 @@ def test_connected_clip_sticking_out_of_a_whole_retimed_clip_is_removed(projects
     assert first.find("asset-clip") is None
 
 
+def test_markers_of_a_whole_retimed_clip_are_all_kept(projects_dir):
+    """速度を変えたクリップの中の時間は換算できないので、丸ごと残すときマーカーは外さない。"""
+    text = (projects_dir / "sample_retime.fcpxml").read_text()
+    clip_end = "                        </asset-clip>\n"  # timeMap の後ろ (DTD の並び順)
+    assert text.count(clip_end) == 1
+    markers = (
+        '                            <marker start="5s" duration="1/24s" value="inside"/>\n'
+        '                            <marker start="25s" duration="1/24s" value="beyond"/>\n'
+    )
+    (projects_dir / "retime_markers.fcpxml").write_text(
+        text.replace(clip_end, markers + clip_end, 1)
+    )
+    result = _cut(path="retime_markers.fcpxml", ranges=[{"start": "0", "end": "20"}])
+    clip = _seq(projects_dir / result["output"]).find("spine/asset-clip")
+    assert clip is not None
+    assert [m.get("value") for m in clip.findall("marker")] == ["inside", "beyond"]
+
+
 def test_connected_clip_inside_a_whole_retimed_clip_is_kept(projects_dir):
     path = _retime_with_overlay(projects_dir, "5s")  # 5〜8 秒 (クリップの中)
     result = _cut(path=path, ranges=[{"start": "0", "end": "20"}, {"start": "30", "end": "40"}])

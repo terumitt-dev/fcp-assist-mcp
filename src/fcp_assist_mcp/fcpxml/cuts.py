@@ -135,9 +135,12 @@ def build_rough_cut(
                 start = parse_time(item.get("start", "0s"))
                 allowed = (start - (lo - a), start + duration + (b - hi))
                 _fit_audio(piece, start, duration, allowed[0], allowed[1], seq.timebase)
-                # 接続クリップのはみ出しも、_trim と同じに外して報告する
+                # 接続クリップのはみ出しも、_trim と同じに外して報告する。
+                # マーカーは外さない (クリップを丸ごと使うので、元のまま残す)
                 kept_part = (start, start + duration)
-                _prune_children(root, piece, item, kept_part, allowed, seq.timebase, dropped)
+                _prune_children(
+                    root, piece, item, kept_part, allowed, seq.timebase, dropped, keep_markers=True
+                )
             else:
                 _check_supported(item, t0, t1)
                 piece = _trim(
@@ -345,6 +348,8 @@ def _prune_children(
     allowed: tuple[Fraction, Fraction],
     grid: int,
     dropped: list[dict[str, Any]],
+    *,
+    keep_markers: bool = False,
 ) -> None:
     """複製したクリップ (piece) の子を、残す部分に合わせる。
 
@@ -352,11 +357,13 @@ def _prune_children(
     マーカーは kept の中のものだけを残す。接続クリップ (字幕や BGM) は、allowed の中に
     収まるものだけを残し (親の端をまたいでもよい)、その音声も allowed の中までにする。
     はみ出すものを残すと、除いた区間の映像や音声が、新しいタイムラインで別のカットに重なる。
+    keep_markers が真なら、マーカーはすべて残す (クリップを丸ごと使うとき)。
     """
     start, end = kept
     for child in list(piece):
         if child.tag in MARKER_TAGS:
-            _keep_marker(piece, child, start, end, grid)
+            if not keep_markers:
+                _keep_marker(piece, child, start, end, grid)
         elif not is_connected(child):
             continue  # クリップ自身の中身 (接続クリップではない)
         elif child.tag in _CONNECTED_TAGS:
