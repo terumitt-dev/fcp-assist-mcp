@@ -20,6 +20,7 @@ from .errors import FcpAssistError
 INSTRUCTIONS = (
     "Final Cut Pro の FCPXML を読み、マーカーやスローを付け、"
     "見せ場だけの粗編集を作るローカルツール。"
+    "過去の完成版から編集のくせ (プロファイル) を集計し、新しい素材に当てはめることもできる。"
     "動画の音と動きを分析し、見せ場の候補の画像を取り出すこともできる。"
     "ファイルは環境変数 FCP_PROJECTS_DIR の中だけを扱い、元のファイルは変更せず、"
     "結果は別名の新しいファイルとして保存する。"
@@ -277,6 +278,120 @@ def cut_by_candidates(
             clip_index=clip_index,
             name=name,
         )
+    except FcpAssistError as exc:
+        raise ToolError(str(exc)) from None
+
+
+class ProfileSourceInput(BaseModel):
+    path: Annotated[str, Field(max_length=1024, description="完成版の FCPXML のパス。")]
+    project: Annotated[
+        str | None,
+        Field(default=None, max_length=200, description="プロジェクト名 (複数あるとき)。"),
+    ] = None
+
+
+class ProfilePairInput(BaseModel):
+    raw: Annotated[str, Field(max_length=1024, description="素材を並べただけの FCPXML のパス。")]
+    final: Annotated[str, Field(max_length=1024, description="同じ素材の完成版の FCPXML のパス。")]
+    raw_project: Annotated[str | None, Field(default=None, max_length=200)] = None
+    final_project: Annotated[str | None, Field(default=None, max_length=200)] = None
+
+
+@server.tool(
+    name="build_profile",
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=False,
+    ),
+)
+def build_profile(
+    sources: Annotated[
+        list[ProfileSourceInput],
+        Field(min_length=1, max_length=100, description="集計する、過去の完成版の FCPXML。"),
+    ],
+    genre: Annotated[
+        str, Field(max_length=64, description='ジャンル名 (例: "softball")。プロファイルの見出し。')
+    ],
+    pairs: Annotated[
+        list[ProfilePairInput] | None,
+        Field(
+            default=None,
+            max_length=50,
+            description="素材と完成版の組 (任意)。あれば、残した長さの割合 (kept_ratio) を出す。",
+        ),
+    ] = None,
+    base_profile: Annotated[
+        str | None,
+        Field(
+            default=None,
+            max_length=1024,
+            description="既存のプロファイル (任意)。ほかのジャンルを引き継いだ新しい JSON を作る。",
+        ),
+    ] = None,
+    name: Annotated[
+        str | None,
+        Field(
+            default=None,
+            max_length=64,
+            description='保存する JSON の名前 (拡張子なし、英数字と . _ -)。既定 "profile"。',
+        ),
+    ] = None,
+) -> dict[str, Any]:
+    """過去の完成版から編集のくせ (カットの長さ、見せ場の前後の長さ、テンポなど) を集計し、
+    プロファイルの JSON として許可フォルダに保存する。
+
+    読んだ FCPXML は変更しない。JSON には集計した数値だけを書く (素材名やパスは書かない)。
+    既存のファイルは上書きせず、名前が重なるときは -2, -3 を付ける。
+    """
+    try:
+        return service.build_profile_file(
+            [s.model_dump() for s in sources],
+            genre,
+            pairs=[p.model_dump() for p in pairs] if pairs else None,
+            base_profile=base_profile,
+            name=name,
+        )
+    except FcpAssistError as exc:
+        raise ToolError(str(exc)) from None
+
+
+@server.tool(
+    name="apply_profile",
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=False,
+    ),
+)
+def apply_profile(
+    path: Annotated[str, Field(max_length=1024, description="当てはめる FCPXML のパス。")],
+    profile: Annotated[
+        str, Field(max_length=1024, description="build_profile で作った JSON のパス。")
+    ],
+    genre: Annotated[str, Field(max_length=64, description="使うジャンル名。")],
+    project: Annotated[
+        str | None,
+        Field(default=None, max_length=200, description="プロジェクト名 (複数あるとき)。"),
+    ] = None,
+    name: Annotated[
+        str | None,
+        Field(
+            default=None,
+            max_length=200,
+            description="新しいプロジェクトの名前。省略すると「<元の名前> くせ適用」。",
+        ),
+    ] = None,
+) -> dict[str, Any]:
+    """プロファイルの値で各クリップを短くした粗編集を、新しい FCPXML として保存する。
+
+    マーカーのあるクリップはマーカーの前後だけ、長すぎるクリップは先頭から短く、
+    それ以外はそのまま残す。空白 (gap) とトランジションは外す。元のファイルは変更しない。
+    """
+    try:
+        return service.apply_profile_file(path, profile, genre, project, name=name)
     except FcpAssistError as exc:
         raise ToolError(str(exc)) from None
 

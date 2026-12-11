@@ -118,8 +118,14 @@ def build_rough_cut(
             lo, hi = max(a, offset), min(b, offset + duration)
             if lo >= hi:
                 continue
-            _check_supported(item, t0, t1)
-            piece = _trim(item, offset, lo, hi, seq.tc_start + cursor, seq, dropped)
+            if lo == offset and hi == offset + duration and has_time_remap(item):
+                # 速度を変えたクリップも、丸ごと使うなら置く位置を変えるだけで済む
+                # (中の時間を換算しないので、ずれない)
+                piece = copy.deepcopy(item)
+                piece.set("offset", format_time_on_grid(seq.tc_start + cursor, seq.timebase))
+            else:
+                _check_supported(item, t0, t1)
+                piece = _trim(item, offset, lo, hi, seq.tc_start + cursor, seq, dropped)
             new_spine.append(piece)
             cursor += hi - lo
         if cursor == new_start:  # 範囲がタイムラインの外 (クリップが無い)
@@ -229,7 +235,7 @@ def _check_supported(item: ET.Element, t0: Fraction, t1: Fraction) -> None:
     if has_time_remap(item):
         raise FcpAssistError(
             f"{where}に、速度を変えたクリップ「{name}」があります (未対応)。",
-            hint="速度変更のないクリップの範囲を指定してください。",
+            hint="速度変更のないクリップの範囲か、クリップ全体を含む範囲を指定してください。",
         )
     if item.tag == "audition":
         raise FcpAssistError(
