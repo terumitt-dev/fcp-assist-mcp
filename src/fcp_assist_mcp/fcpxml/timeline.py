@@ -195,10 +195,13 @@ def item_duration(root: ET.Element, item: ET.Element) -> Fraction:
         if asset is not None and asset.get("duration") is not None:
             asset_start = parse_time(asset.get("start", "0s"))
             asset_end = asset_start + parse_time(asset.get("duration", "0s"))
+            # start の省略は、ほかの処理 (位置の換算) と同じく 0 秒として読む。
+            # 素材が 0 秒以外から始まるときは、長さの解釈がずれるので、推測せずエラーにする。
             start_text = item.get("start")
-            start = parse_time(start_text) if start_text is not None else asset_start
-            if asset_end > start:
-                return asset_end - start
+            if start_text is not None or asset_start == 0:
+                start = parse_time(start_text or "0s")
+                if asset_end > start:
+                    return asset_end - start
     raise FcpAssistError(
         f"「{item.get('name', item.tag)}」({item.tag}) の長さ (duration) が分かりません。",
         hint="FCP から書き出し直した FCPXML を使ってください。",
