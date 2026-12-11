@@ -512,3 +512,27 @@ def test_media_basis_adds_the_asset_start_timecode(projects_dir):
         service.apply_slowmo_file(
             "tc_asset.fcpxml", [{"start": "3600", "end": "3601"}], time_basis="media", clip_index=0
         )
+
+
+def test_split_edit_clip_is_refused(projects_dir):
+    """J/L カット (音声の範囲だけずらしたクリップ) は、分割すると音声が合わなくなるため断る。"""
+    text = (projects_dir / "sample_30p.fcpxml").read_text()
+    text = text.replace(
+        'name="clip30" start="33000/3000s"',
+        'name="clip30" start="33000/3000s" audioStart="30000/3000s" audioDuration="36000/3000s"',
+        1,
+    )
+    (projects_dir / "split.fcpxml").write_text(text)
+    with pytest.raises(FcpAssistError, match="J/L カット"):
+        service.apply_slowmo_file("split.fcpxml", [{"start": "3", "end": "5"}])
+
+
+def test_clip_without_duration_uses_the_asset_length(projects_dir):
+    text = (projects_dir / "sample_30p.fcpxml").read_text()
+    text = text.replace(
+        ' duration="30000/3000s" format="r1" tcFormat="NDF"/>', ' format="r1" tcFormat="NDF"/>', 1
+    )
+    text = text.replace('start="33000/3000s"', 'start="60000/3000s"', 1)  # 20〜30 秒 (10 秒)
+    (projects_dir / "nodur.fcpxml").write_text(text)
+    result = service.apply_slowmo_file("nodur.fcpxml", [{"start": "3", "end": "5"}])
+    assert len(result["ranges"]) == 1

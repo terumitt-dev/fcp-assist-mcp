@@ -30,6 +30,7 @@ from .timeline import (
     MARKER_TAGS,
     SequenceInfo,
     has_time_remap,
+    item_duration,
     media_time_origin,
     pick_sequence,
 )
@@ -116,12 +117,12 @@ def build_rough_cut(
         new_start = cursor
         for item in items:
             offset = parse_time(item.get("offset", "0s"))
-            duration = parse_time(item.get("duration", "0s"))
+            duration = item_duration(root, item)
             lo, hi = max(a, offset), min(b, offset + duration)
             if lo >= hi:
                 continue
             _check_supported(item, t0, t1)
-            piece = _trim(item, offset, lo, hi, seq.tc_start + cursor, seq, dropped)
+            piece = _trim(root, item, offset, duration, lo, hi, seq.tc_start + cursor, seq, dropped)
             _make_style_ids_unique(piece, taken_ids, placed_ids)
             new_spine.append(piece)
             cursor += hi - lo
@@ -189,7 +190,7 @@ def _plan(
         # このクリップで使われている部分の外は、タイムラインでは別のクリップの上になる。
         # 別の素材を切り出さないよう、範囲 (余白を含む) をこのクリップの中に収める。
         lower = parse_time(clip.get("offset", "0s")) - seq.tc_start
-        upper = lower + parse_time(clip.get("duration", "0s"))
+        upper = lower + item_duration(root, clip)
 
     windows: list[tuple[Fraction, Fraction]] = []
     for number, item in enumerate(ranges, start=1):
@@ -242,8 +243,10 @@ def _check_supported(item: ET.Element, t0: Fraction, t1: Fraction) -> None:
 
 
 def _trim(
+    root: ET.Element,
     item: ET.Element,
     offset: Fraction,
+    duration: Fraction,
     lo: Fraction,
     hi: Fraction,
     new_offset: Fraction,
@@ -260,6 +263,17 @@ def _trim(
     piece.set("offset", format_time_on_grid(new_offset, grid))
     piece.set("start", format_time_on_grid(start, grid))
     piece.set("duration", format_time_on_grid(hi - lo, grid))
+    _fit_audio(
+        piece,
+        source_start,
+        duration,
+        start,
+        end,
+        cut_front=lo > offset,
+        cut_back=hi < offset + duration,
+        at_head=new_offset == seq.tc_start,
+        grid=grid,
+    )
 
     for child in list(piece):
         if child.tag in MARKER_TAGS:
@@ -268,7 +282,7 @@ def _trim(
             continue  # クリップ自身の中身 (接続クリップではない)
         elif child.tag in _CONNECTED_TAGS:
             c_off = parse_time(child.get("offset", "0s"))
-            c_end = c_off + parse_time(child.get("duration", "0s"))
+            c_end = c_off + item_duration(root, child)
             if not (start <= c_off and c_end <= end):
                 piece.remove(child)
                 _note_dropped(dropped, child, item, "残す範囲からはみ出すため")
@@ -280,6 +294,45 @@ def _trim(
     if len(piece) == 0:  # 見た目の整形: 子要素がすべて外れたら、空の要素にする
         piece.text = None
     return piece
+
+
+def _fit_audio(
+    piece: ET.Element,
+    source_start: Fraction,
+    duration: Fraction,
+    start: Fraction,
+    end: Fraction,
+    *,
+    cut_front: bool,
+    cut_back: bool,
+    at_head: bool,
+    grid: int,
+) -> None:
+    """J/L カット (音声だけ前後にずらした編集) の音声の範囲を、残す映像に合わせる。
+
+    audioStart / audioDuration は、映像の start / duration とは別の、音声の使う範囲
+    (クリップの中の時間)。映像を切り詰めた側は、音声も同じ位置で切る (除いた区間の音声を
+    残さない・分けた複製どうしで音声を重ねない)。切っていない側のずらしはそのまま残す。
+    新しいタイムラインの先頭に置く場合は、先頭より前にはみ出す音声も切る。
+    """
+    a_start_text = piece.get("audioStart")
+    a_dur_text = piece.get("audioDuration")
+    if a_start_text is None and a_dur_text is None:
+        return
+    a0 = parse_time(a_start_text) if a_start_text is not None else source_start
+    a1 = a0 + (parse_time(a_dur_text) if a_dur_text is not None else duration)
+    if cut_front or at_head:
+        a0 = max(a0, start)
+    if cut_back:
+        a1 = min(a1, end)
+    if a1 <= a0:
+        raise FcpAssistError(
+            f"クリップ「{piece.get('name', '')}」の残す範囲に、音声がありません"
+            " (音声だけ短くした編集のため)。未対応です。",
+            hint="音声のある部分を含む範囲を指定するか、FCP で音声の範囲を戻してください。",
+        )
+    piece.set("audioStart", format_time_on_grid(a0, grid))
+    piece.set("audioDuration", format_time_on_grid(a1 - a0, grid))
 
 
 def _make_style_ids_unique(piece: ET.Element, taken: set[str | None], placed: set[str]) -> None:

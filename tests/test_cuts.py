@@ -476,3 +476,107 @@ def test_split_title_gets_unique_style_ids(projects_dir):
         assert definition is not None and style is not None
         assert style.get("ref") == definition.get("id")
     assert [t.find("text-style-def").get("id") for t in titles] == ["ts1", "ts1-2"]
+
+
+# --- 指摘の修正: duration を省略したクリップ・J/L カットの音声の範囲 ---
+
+_CLIP30 = (
+    '<asset-clip ref="r2" offset="0s" name="clip30" start="33000/3000s" '
+    'duration="30000/3000s" format="r1" tcFormat="NDF"/>'
+)
+
+
+def _write_spine(projects_dir: Path, name: str, spine: str, seq_duration: str) -> str:
+    """sample_30p (素材 r2 は 0〜30 秒) の spine と長さを差し替えたファイルを作る。"""
+    text = (projects_dir / "sample_30p.fcpxml").read_text()
+    assert _CLIP30 in text
+    text = text.replace(_CLIP30, spine, 1)
+    text = text.replace(
+        '<sequence format="r1" duration="30000/3000s"',
+        f'<sequence format="r1" duration="{seq_duration}"',
+        1,
+    )
+    (projects_dir / name).write_text(text)
+    return name
+
+
+def test_clip_without_duration_uses_the_asset_length(projects_dir):
+    """duration を省略した asset-clip は、素材の終わりまでの長さとして扱う (黙って落とさない)。"""
+    name = _write_spine(
+        projects_dir,
+        "no_duration.fcpxml",
+        '<asset-clip ref="r2" offset="0s" name="a" start="20s" format="r1"/>'
+        '<asset-clip ref="r2" offset="10s" name="b" start="0s" duration="10s" format="r1"/>',
+        "20s",
+    )
+    result = _cut(path=name, ranges=[{"start": "5", "end": "15"}], pad_before_s=0, pad_after_s=0)
+    assert result["duration_seconds"] == 10
+    clips = _seq(projects_dir / result["output"]).findall("spine/asset-clip")
+    assert [c.get("name") for c in clips] == ["a", "b"]
+    assert _t(clips[0], "start") == 25 and _t(clips[0], "duration") == 5
+    assert _t(clips[1], "start") == 0 and _t(clips[1], "duration") == 5
+
+
+def test_item_without_a_known_duration_is_refused(projects_dir):
+    name = _write_spine(
+        projects_dir,
+        "no_duration_title.fcpxml",
+        '<title ref="r2" offset="0s" name="caption" start="0s"/>'
+        '<asset-clip ref="r2" offset="10s" name="b" start="0s" duration="10s" format="r1"/>',
+        "20s",
+    )
+    with pytest.raises(FcpAssistError, match=r"長さ \(duration\) が分かりません"):
+        _cut(path=name, ranges=[{"start": "12", "end": "14"}])
+    assert not (projects_dir / "no_duration_title.roughcut.fcpxml").exists()
+
+
+def _split_edit(projects_dir: Path) -> str:
+    """clip2 は音声だけ 1 秒前から始まる (J カット)。clip1 は音声を映像より短くしてある。"""
+    return _write_spine(
+        projects_dir,
+        "split_edit.fcpxml",
+        '<asset-clip ref="r2" offset="0s" name="c1" start="0s" duration="10s" '
+        'audioStart="0s" audioDuration="3s" format="r1"/>'
+        '<asset-clip ref="r2" offset="10s" name="c2" start="5s" duration="10s" '
+        'audioStart="4s" audioDuration="11s" format="r1"/>',
+        "20s",
+    )
+
+
+def _audio(clip: ET.Element) -> tuple[Fraction, Fraction]:
+    return _t(clip, "audioStart"), _t(clip, "audioDuration")
+
+
+def test_split_audio_is_cut_with_the_kept_part(projects_dir):
+    """分けた各部分に、元の音声の範囲 (除いた区間の音声) が残らない。"""
+    name = _split_edit(projects_dir)
+    result = _cut(
+        path=name,
+        ranges=[{"start": "12", "end": "14"}, {"start": "16", "end": "18"}],
+        pad_before_s=0,
+        pad_after_s=0,
+    )
+    clips = _seq(projects_dir / result["output"]).findall("spine/asset-clip")
+    assert [_audio(c) for c in clips] == [(7, 2), (11, 2)]
+
+
+def test_split_audio_is_kept_on_a_side_that_was_not_cut(projects_dir):
+    """切っていない側の音声のずらし (J カットの前の 1 秒) はそのまま残す。"""
+    name = _split_edit(projects_dir)
+    result = _cut(path=name, ranges=[{"start": "1", "end": "20"}], pad_before_s=0, pad_after_s=0)
+    c1, c2 = _seq(projects_dir / result["output"]).findall("spine/asset-clip")
+    assert _audio(c1) == (1, 2)  # 前を切った (音声は 0〜3 秒のうち 1〜3 秒)
+    assert _audio(c2) == (4, 11)  # 切っていない
+
+
+def test_split_audio_does_not_stick_out_before_the_new_timeline(projects_dir):
+    name = _split_edit(projects_dir)
+    result = _cut(path=name, ranges=[{"start": "10", "end": "20"}], pad_before_s=0, pad_after_s=0)
+    (c2,) = _seq(projects_dir / result["output"]).findall("spine/asset-clip")
+    assert _audio(c2) == (5, 10)
+
+
+def test_kept_part_without_any_audio_is_refused(projects_dir):
+    name = _split_edit(projects_dir)
+    with pytest.raises(FcpAssistError, match="音声がありません"):
+        _cut(path=name, ranges=[{"start": "5", "end": "7"}], pad_before_s=0, pad_after_s=0)

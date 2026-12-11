@@ -159,11 +159,7 @@ def media_time_origin(root: ET.Element, clip: ET.Element) -> Fraction:
     素材が 0 秒以外から始まるとき (asset の start が "3600s" など)、動画ファイルの先頭から
     の秒 (analyze_audio_peaks などの結果) に、その値を足すと素材の時間になる。
     """
-    ref = clip.get("ref")
-    resources = root.find("resources")
-    asset = None
-    if ref and resources is not None:
-        asset = next((a for a in resources.findall("asset") if a.get("id") == ref), None)
+    asset = find_asset(root, clip)
     if asset is None:
         raise FcpAssistError(
             f"クリップ「{clip.get('name', '')}」は、動画ファイルを直接使うクリップではありません。",
@@ -173,3 +169,37 @@ def media_time_origin(root: ET.Element, clip: ET.Element) -> Fraction:
             ),
         )
     return parse_time(asset.get("start", "0s"))
+
+
+def find_asset(root: ET.Element, clip: ET.Element) -> ET.Element | None:
+    """クリップの ref が指す素材 (resources の asset) を返す。無ければ None。"""
+    ref = clip.get("ref")
+    resources = root.find("resources")
+    if not ref or resources is None:
+        return None
+    return next((a for a in resources.findall("asset") if a.get("id") == ref), None)
+
+
+def item_duration(root: ET.Element, item: ET.Element) -> Fraction:
+    """タイムライン上の要素 (クリップ・ギャップなど) の長さを返す。
+
+    asset-clip は duration を省略でき、そのときは参照する素材の長さが既定値になる
+    (DTD)。クリップの start から素材の終わりまでを長さとする。
+    長さが分からない要素は、0 秒として黙って扱わず、エラーにする (範囲の取りこぼしを防ぐ)。
+    """
+    text = item.get("duration")
+    if text is not None:
+        return parse_time(text)
+    if item.tag == "asset-clip":
+        asset = find_asset(root, item)
+        if asset is not None and asset.get("duration") is not None:
+            asset_start = parse_time(asset.get("start", "0s"))
+            asset_end = asset_start + parse_time(asset.get("duration", "0s"))
+            start_text = item.get("start")
+            start = parse_time(start_text) if start_text is not None else asset_start
+            if asset_end > start:
+                return asset_end - start
+    raise FcpAssistError(
+        f"「{item.get('name', item.tag)}」({item.tag}) の長さ (duration) が分かりません。",
+        hint="FCP から書き出し直した FCPXML を使ってください。",
+    )
