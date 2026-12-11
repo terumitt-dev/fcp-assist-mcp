@@ -639,3 +639,30 @@ def test_item_without_duration_after_the_ranges_is_not_read(projects_dir):
     )
     result = _cut(path=name, ranges=[{"start": "2", "end": "4"}], pad_before_s=0, pad_after_s=0)
     assert result["duration_seconds"] == 2
+
+
+def test_clip_without_duration_and_start_on_a_timecoded_asset_is_refused(projects_dir):
+    """start も duration も省略され、素材が 0 秒以外から始まるときは、長さを推測しない。"""
+    name = _write_spine(
+        projects_dir,
+        "no_duration_tc.fcpxml",
+        '<asset-clip ref="r2" offset="0s" name="a" format="r1"/>',
+        "30s",
+    )
+    path = projects_dir / name
+    path.write_text(
+        path.read_text().replace('name="clip30" start="0s"', 'name="clip30" start="3600s"', 1)
+    )
+    with pytest.raises(FcpAssistError, match=r"長さ \(duration\) が分かりません"):
+        _cut(path=name, ranges=[{"start": "1", "end": "2"}])
+
+
+def test_clip_without_duration_and_start_reads_start_as_zero(projects_dir):
+    name = _write_spine(
+        projects_dir,
+        "no_duration_start.fcpxml",
+        '<asset-clip ref="r2" offset="0s" name="a" format="r1"/>',
+        "30s",
+    )
+    result = _cut(path=name, ranges=[{"start": "25", "end": "30"}], pad_before_s=0, pad_after_s=0)
+    assert result["duration_seconds"] == 5
