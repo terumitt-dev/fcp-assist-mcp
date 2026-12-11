@@ -370,3 +370,47 @@ def test_pairs_given_as_plain_strings_get_a_clear_message(projects_dir):
         service.build_profile_file(
             ["sample_basic.fcpxml"], "softball", pairs=["sample_basic.fcpxml"]
         )
+
+
+# --- 長さを省略したクリップ・音声だけずらした編集 (P4 の指摘と同じ書き方の箇所) ---
+
+
+def _no_duration(projects_dir: Path) -> str:
+    """duration を省略したクリップ (素材 r2 の 20〜30 秒 = 10 秒) だけのタイムライン。"""
+    text = (projects_dir / "sample_30p.fcpxml").read_text()
+    text = text.replace(
+        ' duration="30000/3000s" format="r1" tcFormat="NDF"/>', ' format="r1" tcFormat="NDF"/>', 1
+    )
+    text = text.replace('start="33000/3000s"', 'start="60000/3000s"', 1)
+    (projects_dir / "nodur.fcpxml").write_text(text)
+    return "nodur.fcpxml"
+
+
+def test_stats_use_the_asset_length_when_duration_is_omitted(projects_dir):
+    stats = profiles.collect_stats(_root(projects_dir / _no_duration(projects_dir)))
+    assert stats.cut_lengths == [10]
+
+
+def test_apply_shortens_a_clip_without_duration(projects_dir):
+    """長さを省略したクリップも、0 秒として消さずに、中央値の長さに短くする。"""
+    name = _write_profile(projects_dir, _genre(median=4.0, p90=6.0))
+    result = service.apply_profile_file(_no_duration(projects_dir), name, "softball")
+    assert result["plan"][0]["action"] == "shortened"
+    [clip] = _spine(projects_dir / result["output"])
+    assert _t(clip, "start") == 20 and _t(clip, "duration") == 4
+
+
+def test_retimed_clip_with_split_audio_does_not_stick_out_before_the_start(projects_dir):
+    """丸ごと残す速度変更クリップでも、新しい先頭より前にはみ出す音声は切る。"""
+    text = (projects_dir / "sample_retime.fcpxml").read_text()
+    head = 'offset="0s" name="slow" start="0s"'
+    assert head in text
+    # 映像は素材の 1 秒目から、音声はその 1 秒前 (0 秒目) から 2 秒 (J カット)
+    text = text.replace(
+        head, 'offset="0s" name="slow" start="1s" audioStart="0s" audioDuration="2s"', 1
+    )
+    (projects_dir / "retime_split.fcpxml").write_text(text)
+    name = _write_profile(projects_dir, _genre(median=4.0, p90=6.0))
+    result = service.apply_profile_file("retime_split.fcpxml", name, "softball")
+    [out] = _spine(projects_dir / result["output"])
+    assert _t(out, "audioStart") == 1 and _t(out, "audioDuration") == 1

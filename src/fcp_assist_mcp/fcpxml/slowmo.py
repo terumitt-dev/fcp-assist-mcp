@@ -29,6 +29,7 @@ from .timeline import (
     SequenceInfo,
     has_time_remap,
     insert_marker,
+    item_duration,
     media_time_origin,
     pick_sequence,
 )
@@ -198,7 +199,7 @@ def _plan(
             origin = media_time_origin(root, clip)
             start, end = start + origin, end + origin
             source_start = parse_time(clip.get("start", "0s"))
-            source_end = source_start + parse_time(clip.get("duration", "0s"))
+            source_end = source_start + item_duration(root, clip)
             # 対象のクリップで使われている素材の範囲に収まっていること。外だと、換算した時刻が
             # 別のクリップの上になり、指定していないクリップが変わってしまう。
             if start < source_start or end > source_end:
@@ -236,7 +237,7 @@ def _apply_one(
     absolute = seq.tc_start + plan["t0"]
 
     children = list(spine)
-    clip = _find_clip(children, absolute)
+    clip = _find_clip(root, children, absolute)
     if clip is None:
         raise FcpAssistError(
             f"{number} 件目: 時刻 {format_time(plan['t0'])} はタイムラインの範囲外です。",
@@ -246,7 +247,7 @@ def _apply_one(
 
     offset = parse_time(clip.get("offset", "0s"))
     source_start = parse_time(clip.get("start", "0s"))
-    duration = parse_time(clip.get("duration", "0s"))
+    duration = item_duration(root, clip)
     asset_duration = _asset_duration(root, clip, number)
 
     # 範囲を、スローの速度 p/q に合わせて整数フレームに調整する
@@ -348,12 +349,16 @@ def _apply_one(
     return slow, delta, info
 
 
-def _find_clip(children: list[ET.Element], absolute: Fraction) -> ET.Element | None:
+def _find_clip(
+    root: ET.Element, children: list[ET.Element], absolute: Fraction
+) -> ET.Element | None:
     for item in children:
         if item.tag == "transition":
             continue
         offset = parse_time(item.get("offset", "0s"))
-        duration = parse_time(item.get("duration", "0s"))
+        if offset > absolute:
+            continue
+        duration = item_duration(root, item)
         if offset <= absolute < offset + duration:
             return item
     return None
@@ -370,6 +375,12 @@ def _check_supported(clip: ET.Element, number: int) -> None:
         raise FcpAssistError(
             f"{number} 件目: クリップ「{name}」にはすでに速度変更があります。",
             hint="速度変更のないクリップの範囲を指定してください。",
+        )
+    if clip.get("audioStart") is not None or clip.get("audioDuration") is not None:
+        raise FcpAssistError(
+            f"{number} 件目: クリップ「{name}」は、音声の範囲だけを前後にずらした編集"
+            " (J/L カット) です。分割すると音声の範囲が合わなくなるため、今は対応していません。",
+            hint="音声のずらしのないクリップの範囲を指定してください。",
         )
     connected = [c.tag for c in clip if c.tag in _CONNECTED_TAGS]
     if connected:

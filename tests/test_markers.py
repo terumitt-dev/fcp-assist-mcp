@@ -276,3 +276,15 @@ def test_conform_rate_that_scales_time_is_still_refused(projects_dir, scale):
         service.add_markers_file(name, [{"time": "1", "label": "x"}])
     item = service.read_timeline_file(name)["projects"][0]["items"][0]
     assert item["has_time_remap"] is True
+
+
+def test_marker_on_a_clip_without_duration(projects_dir):
+    """duration を省略した asset-clip でも、素材の長さから範囲を判断する。"""
+    text = (projects_dir / "sample_30p.fcpxml").read_text()
+    text = text.replace(
+        ' duration="30000/3000s" format="r1" tcFormat="NDF"/>', ' format="r1" tcFormat="NDF"/>', 1
+    )
+    text = text.replace('start="33000/3000s"', 'start="60000/3000s"', 1)
+    (projects_dir / "nodur.fcpxml").write_text(text)
+    result = service.add_markers_file("nodur.fcpxml", [{"time": "9", "label": "a"}])
+    assert result["markers"][0]["clip_name"] == "clip30"

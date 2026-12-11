@@ -28,7 +28,7 @@ from typing import Any
 from ..errors import FcpAssistError
 from . import cuts
 from .timecode import parse_time
-from .timeline import SequenceInfo, has_time_remap, pick_sequence
+from .timeline import SequenceInfo, has_time_remap, item_duration, pick_sequence
 
 SCHEMA_VERSION = 1
 TOOL_NAME = "fcp-assist-mcp"
@@ -67,7 +67,7 @@ def collect_stats(root: ET.Element, project_name: str | None = None) -> ProjectS
             stats.gaps += 1
             continue
         start = parse_time(item.get("start", "0s"))
-        duration = parse_time(item.get("duration", "0s"))
+        duration = item_duration(root, item)
         if duration <= 0:
             continue
         stats.cut_lengths.append(duration)
@@ -287,7 +287,7 @@ def _margins(rules: GenreRules) -> tuple[Fraction, Fraction]:
 
 
 def plan_ranges(
-    seq: SequenceInfo, rules: GenreRules
+    root: ET.Element, seq: SequenceInfo, rules: GenreRules
 ) -> tuple[list[cuts.CutRange], list[dict[str, Any]]]:
     """各クリップのどこを残すかを決める。タイムライン先頭からの時間の範囲で返す。"""
     before, after = _margins(rules)
@@ -300,7 +300,7 @@ def plan_ranges(
         index += 1
         offset = parse_time(item.get("offset", "0s")) - seq.tc_start
         start = parse_time(item.get("start", "0s"))
-        duration = parse_time(item.get("duration", "0s"))
+        duration = item_duration(root, item)
         end = offset + duration
         entry: dict[str, Any] = {"index": index, "kind": item.tag, "name": item.get("name", "")}
         if item.tag == "gap" or duration <= 0:
@@ -369,7 +369,7 @@ def apply_rules(
 ) -> dict[str, Any]:
     """プロファイルの値で、タイムラインを短くしたプロジェクトに置き換える (root を書き換える)。"""
     seq = pick_sequence(root, project_name)
-    ranges, plan = plan_ranges(seq, rules)
+    ranges, plan = plan_ranges(root, seq, rules)
     result = cuts.build_rough_cut(
         root,
         ranges,
