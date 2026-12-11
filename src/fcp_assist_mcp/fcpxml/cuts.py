@@ -135,6 +135,8 @@ def build_rough_cut(
                 start = parse_time(item.get("start", "0s"))
                 allowed = (start - (lo - a), start + duration + (b - hi))
                 _fit_audio(piece, start, duration, allowed[0], allowed[1], seq.timebase)
+                # 接続クリップのはみ出しも、_trim と同じに外して報告する
+                _prune_children(root, piece, item, start, start + duration, seq.timebase, dropped)
             else:
                 _check_supported(item, t0, t1)
                 piece = _trim(
@@ -331,6 +333,25 @@ def _trim(
         piece, source_start, duration, start - (lo - window[0]), end + (window[1] - hi), grid
     )
 
+    _prune_children(root, piece, item, start, end, grid, dropped)
+    return piece
+
+
+def _prune_children(
+    root: ET.Element,
+    piece: ET.Element,
+    item: ET.Element,
+    start: Fraction,
+    end: Fraction,
+    grid: int,
+    dropped: list[dict[str, Any]],
+) -> None:
+    """複製したクリップ (piece) の子のうち、残す部分 (クリップの中の時間の start〜end)
+    からはみ出すマーカーと接続クリップを外す。外した接続クリップは dropped に書く。
+
+    残す部分の外まで続く接続クリップを残すと、除いた区間の映像や音声が、
+    新しいタイムラインで後ろのクリップに重なる。
+    """
     for child in list(piece):
         if child.tag in MARKER_TAGS:
             _keep_marker(piece, child, start, end, grid)
@@ -349,7 +370,6 @@ def _trim(
             _note_dropped(dropped, child, item, "接続したストーリーラインは未対応のため")
     if len(piece) == 0:  # 見た目の整形: 子要素がすべて外れたら、空の要素にする
         piece.text = None
-    return piece
 
 
 def _fit_audio(

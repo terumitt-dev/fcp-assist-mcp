@@ -267,6 +267,50 @@ def test_range_over_a_retimed_clip_is_refused(projects_dir):
     assert not list(projects_dir.glob("*.roughcut*"))
 
 
+def _retime_with_overlay(projects_dir: Path, overlay_offset: str) -> str:
+    """速度を変えたクリップ (0〜20 秒) に接続クリップを付け、後ろに gap と通常のクリップを足す。"""
+    text = (projects_dir / "sample_retime.fcpxml").read_text()
+    clip_end = "                        </asset-clip>\n"
+    assert text.count(clip_end) == 1
+    overlay = (
+        f'                            <asset-clip ref="r2" lane="1" offset="{overlay_offset}"'
+        ' name="overlay" start="0s" duration="3s"/>\n'
+    )
+    after = (
+        '                        <gap name="Gap" offset="20s" start="0s" duration="10s"/>\n'
+        '                        <asset-clip ref="r2" offset="30s" name="after" start="0s"'
+        ' duration="10s" format="r1" tcFormat="NDF"/>\n'
+    )
+    text = text.replace(clip_end, overlay + clip_end + after, 1)
+    text = text.replace(
+        '<sequence format="r1" duration="480/24s"', '<sequence format="r1" duration="40s"', 1
+    )
+    (projects_dir / "retime_overlay.fcpxml").write_text(text)
+    return "retime_overlay.fcpxml"
+
+
+def test_connected_clip_sticking_out_of_a_whole_retimed_clip_is_removed(projects_dir):
+    """丸ごと残す速度変更クリップでも、範囲の外まで続く接続クリップは外して報告する。"""
+    path = _retime_with_overlay(projects_dir, "19s")  # 19〜22 秒 (gap に重なる)
+    result = _cut(path=path, ranges=[{"start": "0", "end": "20"}, {"start": "30", "end": "40"}])
+    assert [r["name"] for r in result["removed_connected"]] == ["overlay"]
+    spine = _seq(projects_dir / result["output"]).find("spine")
+    assert spine is not None
+    first = spine[0]
+    assert first.find("timeMap") is not None
+    assert first.find("asset-clip") is None
+
+
+def test_connected_clip_inside_a_whole_retimed_clip_is_kept(projects_dir):
+    path = _retime_with_overlay(projects_dir, "5s")  # 5〜8 秒 (クリップの中)
+    result = _cut(path=path, ranges=[{"start": "0", "end": "20"}, {"start": "30", "end": "40"}])
+    assert result["removed_connected"] == []
+    spine = _seq(projects_dir / result["output"]).find("spine")
+    assert spine is not None
+    overlay = spine[0].find("asset-clip")
+    assert overlay is not None and overlay.get("name") == "overlay"
+
+
 # --- 入力の誤り ---------------------------------------------------------------------------
 
 
