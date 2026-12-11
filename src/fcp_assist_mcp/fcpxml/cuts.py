@@ -30,6 +30,7 @@ from .timeline import (
     MARKER_TAGS,
     SequenceInfo,
     has_time_remap,
+    is_connected,
     item_duration,
     media_time_origin,
     pick_sequence,
@@ -117,6 +118,8 @@ def build_rough_cut(
         new_start = cursor
         for item in items:
             offset = parse_time(item.get("offset", "0s"))
+            if offset >= b:  # この範囲より後ろ (長さを読む必要がない)
+                continue
             duration = item_duration(root, item)
             lo, hi = max(a, offset), min(b, offset + duration)
             if lo >= hi:
@@ -126,22 +129,22 @@ def build_rough_cut(
                 # (中の時間を換算しないので、ずれない)
                 piece = copy.deepcopy(item)
                 piece.set("offset", format_time_on_grid(seq.tc_start + cursor, seq.timebase))
+                # 音声のはみ出しは、残す範囲の中までにする (_trim と同じ)
                 start = parse_time(item.get("start", "0s"))
-                _fit_audio(
-                    piece,
-                    start,
-                    duration,
-                    start,
-                    start + duration,
-                    cut_front=False,
-                    cut_back=False,
-                    at_head=cursor == 0,
-                    grid=seq.timebase,
-                )
+                allowed = (start - (lo - a), start + duration + (b - hi))
+                _fit_audio(piece, start, duration, allowed[0], allowed[1], seq.timebase)
             else:
                 _check_supported(item, t0, t1)
                 piece = _trim(
-                    root, item, offset, duration, lo, hi, seq.tc_start + cursor, seq, dropped
+                    root,
+                    item,
+                    offset,
+                    duration,
+                    (lo, hi),
+                    (a, b),
+                    seq.tc_start + cursor,
+                    seq,
+                    dropped,
                 )
             _make_style_ids_unique(piece, taken_ids, placed_ids)
             new_spine.append(piece)
@@ -267,13 +270,17 @@ def _trim(
     item: ET.Element,
     offset: Fraction,
     duration: Fraction,
-    lo: Fraction,
-    hi: Fraction,
+    kept: tuple[Fraction, Fraction],
+    window: tuple[Fraction, Fraction],
     new_offset: Fraction,
     seq: SequenceInfo,
     dropped: list[dict[str, Any]],
 ) -> ET.Element:
-    """item の、タイムラインの [lo, hi) の部分を複製し、new_offset に置く。"""
+    """item の、タイムラインの [lo, hi) の部分を複製し、new_offset に置く。
+
+    window は、この部分を含む、残す範囲 (タイムラインの時刻)。
+    """
+    lo, hi = kept
     grid = seq.timebase
     source_start = parse_time(item.get("start", "0s"))
     start = source_start + (lo - offset)  # クリップの中の時間 (素材の時間) での開始
@@ -283,22 +290,15 @@ def _trim(
     piece.set("offset", format_time_on_grid(new_offset, grid))
     piece.set("start", format_time_on_grid(start, grid))
     piece.set("duration", format_time_on_grid(hi - lo, grid))
+    # 音声は、残す範囲の中でだけ映像の前後にはみ出してよい (クリップの中の時間に直す)
     _fit_audio(
-        piece,
-        source_start,
-        duration,
-        start,
-        end,
-        cut_front=lo > offset,
-        cut_back=hi < offset + duration,
-        at_head=new_offset == seq.tc_start,
-        grid=grid,
+        piece, source_start, duration, start - (lo - window[0]), end + (window[1] - hi), grid
     )
 
     for child in list(piece):
         if child.tag in MARKER_TAGS:
             _keep_marker(piece, child, start, end, grid)
-        elif child.get("lane") is None:
+        elif not is_connected(child):
             continue  # クリップ自身の中身 (接続クリップではない)
         elif child.tag in _CONNECTED_TAGS:
             c_off = parse_time(child.get("offset", "0s"))
@@ -320,20 +320,16 @@ def _fit_audio(
     piece: ET.Element,
     source_start: Fraction,
     duration: Fraction,
-    start: Fraction,
-    end: Fraction,
-    *,
-    cut_front: bool,
-    cut_back: bool,
-    at_head: bool,
+    allowed_start: Fraction,
+    allowed_end: Fraction,
     grid: int,
 ) -> None:
-    """J/L カット (音声だけ前後にずらした編集) の音声の範囲を、残す映像に合わせる。
+    """J/L カット (音声だけ前後にずらした編集) の音声の範囲を、残す範囲の中に収める。
 
     audioStart / audioDuration は、映像の start / duration とは別の、音声の使う範囲
-    (クリップの中の時間)。映像を切り詰めた側は、音声も同じ位置で切る (除いた区間の音声を
-    残さない・分けた複製どうしで音声を重ねない)。切っていない側のずらしはそのまま残す。
-    新しいタイムラインの先頭に置く場合は、先頭より前にはみ出す音声も切る。
+    (クリップの中の時間)。音声が、残す範囲 (allowed_start〜allowed_end) の外にはみ出すと、
+    除いた区間の音声が、新しいタイムラインで隣の範囲に重なって聞こえる。そこで範囲の端で切る。
+    同じ範囲の中で隣り合うクリップどうしの J/L カットは、元のまま残る。
     """
     a_start_text = piece.get("audioStart")
     a_dur_text = piece.get("audioDuration")
@@ -341,10 +337,7 @@ def _fit_audio(
         return
     a0 = parse_time(a_start_text) if a_start_text is not None else source_start
     a1 = a0 + (parse_time(a_dur_text) if a_dur_text is not None else duration)
-    if cut_front or at_head:
-        a0 = max(a0, start)
-    if cut_back:
-        a1 = min(a1, end)
+    a0, a1 = max(a0, allowed_start), min(a1, allowed_end)
     if a1 <= a0:
         raise FcpAssistError(
             f"クリップ「{piece.get('name', '')}」の残す範囲に、音声がありません"

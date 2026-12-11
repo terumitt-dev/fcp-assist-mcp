@@ -81,6 +81,25 @@ def test_sub_roles_are_counted_under_the_main_role(projects_dir):
     assert stats.roles == {"dialogue": 2}
 
 
+def test_clip_content_with_lane_zero_is_not_counted_as_connected(projects_dir):
+    """clip の中の映像 (lane="0") は接続クリップではない。lane="1" のタイトルだけ数える。"""
+    text = (projects_dir / "sample_30p.fcpxml").read_text()
+    old = (
+        '<asset-clip ref="r2" offset="0s" name="clip30" start="33000/3000s" '
+        'duration="30000/3000s" format="r1" tcFormat="NDF"/>'
+    )
+    new = (
+        '<clip name="wrapped" offset="0s" start="33000/3000s" duration="30000/3000s">'
+        '<video ref="r2" lane="0" offset="33000/3000s" start="33000/3000s" '
+        'duration="30000/3000s"/>'
+        '<title ref="r2" lane="1" name="caption" offset="36000/3000s" duration="3000/3000s"/>'
+        "</clip>"
+    )
+    assert old in text
+    (projects_dir / "lane0.fcpxml").write_text(text.replace(old, new, 1))
+    assert profiles.collect_stats(_root(projects_dir / "lane0.fcpxml")).connected == 1
+
+
 def test_build_profile_saves_only_numbers(projects_dir):
     original = _sha(projects_dir / "sample_basic.fcpxml")
     result = service.build_profile_file(
@@ -341,6 +360,17 @@ def test_zero_margins_still_keep_the_marker_frame(projects_dir):
     first = _spine(projects_dir / result["output"])[0]
     assert _t(first, "duration") >= FD_2997
     assert first.find("marker") is not None
+
+
+def test_zero_after_margin_still_keeps_the_marker_frame(projects_dir):
+    """前の余白だけあり、後ろが 0 秒でも、マーカーのフレーム (見せ場) とマーカーは残る。"""
+    name = _write_profile(projects_dir, _genre(median=4.0, p90=6.0, before=1.0, after=0.0))
+    result = service.apply_profile_file("sample_basic.fcpxml", name, "softball")
+    first = _spine(projects_dir / result["output"])[0]
+    marker = first.find("marker")
+    assert marker is not None
+    m = _t(marker, "start")
+    assert _t(first, "start") <= m < _t(first, "start") + _t(first, "duration")
 
 
 def test_cut_length_that_rounds_to_zero_is_refused(projects_dir):

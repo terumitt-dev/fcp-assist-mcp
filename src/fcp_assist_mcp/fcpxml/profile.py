@@ -28,7 +28,7 @@ from typing import Any
 from ..errors import FcpAssistError
 from . import cuts
 from .timecode import parse_time
-from .timeline import SequenceInfo, has_time_remap, item_duration, pick_sequence
+from .timeline import SequenceInfo, has_time_remap, is_connected, item_duration, pick_sequence
 
 SCHEMA_VERSION = 1
 TOOL_NAME = "fcp-assist-mcp"
@@ -86,7 +86,7 @@ def collect_stats(root: ET.Element, project_name: str | None = None) -> ProjectS
         if points:
             stats.margins_before.append(points[0] - start)
             stats.margins_after.append(start + duration - points[-1])
-        stats.connected += sum(1 for c in item if c.get("lane") is not None)
+        stats.connected += sum(1 for c in item if is_connected(c))
     return stats
 
 
@@ -325,9 +325,9 @@ def plan_ranges(
             entry["action"] = "around_markers"
             entry["markers"] = len(points)
             for p in points:
-                lo, hi = max(offset, p - before), min(end, p + after)
-                if hi <= lo:  # 前後の余白がどちらも 0 のときも、マーカーの 1 フレームは残す
-                    hi = min(end, lo + seq.frame_duration)
+                # 範囲の終わりは含まないので、後ろの余白が 0 でもマーカーの 1 フレームは残す
+                lo = max(offset, p - before)
+                hi = min(end, max(p + after, p + seq.frame_duration))
                 ranges.append(cuts.CutRange(lo, hi))
         elif duration > rules.cut_p90:
             entry["action"] = "shortened"

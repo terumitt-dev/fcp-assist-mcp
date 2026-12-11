@@ -580,3 +580,62 @@ def test_kept_part_without_any_audio_is_refused(projects_dir):
     name = _split_edit(projects_dir)
     with pytest.raises(FcpAssistError, match="音声がありません"):
         _cut(path=name, ranges=[{"start": "5", "end": "7"}], pad_before_s=0, pad_after_s=0)
+
+
+def _l_cut(projects_dir: Path) -> str:
+    """c1 (0〜10 秒) の音声が 12 秒まで続く (L カット)。c2 は 10〜30 秒。"""
+    return _write_spine(
+        projects_dir,
+        "l_cut.fcpxml",
+        '<asset-clip ref="r2" offset="0s" name="c1" start="0s" duration="10s" '
+        'audioStart="0s" audioDuration="12s" format="r1"/>'
+        '<asset-clip ref="r2" offset="10s" name="c2" start="10s" duration="20s" format="r1"/>',
+        "30s",
+    )
+
+
+def test_split_audio_is_cut_at_the_edge_of_a_kept_range(projects_dir):
+    """クリップの境目で範囲が終わっても、除いた区間 (10〜12 秒) の音声を次の範囲に重ねない。"""
+    name = _l_cut(projects_dir)
+    result = _cut(
+        path=name,
+        ranges=[{"start": "0", "end": "10"}, {"start": "20", "end": "25"}],
+        pad_before_s=0,
+        pad_after_s=0,
+    )
+    c1 = _seq(projects_dir / result["output"]).findall("spine/asset-clip")[0]
+    assert _audio(c1) == (0, 10)
+
+
+def test_split_audio_inside_one_kept_range_is_unchanged(projects_dir):
+    name = _l_cut(projects_dir)
+    result = _cut(path=name, ranges=[{"start": "0", "end": "15"}], pad_before_s=0, pad_after_s=0)
+    c1 = _seq(projects_dir / result["output"]).findall("spine/asset-clip")[0]
+    assert _audio(c1) == (0, 12)
+
+
+def test_lane_zero_children_are_the_clip_content(projects_dir):
+    """lane="0" は lane の省略と同じ (クリップ自身の中身)。外すと空のクリップになる。"""
+    name = _clip_with_content(projects_dir)
+    text = (projects_dir / name).read_text()
+    text = text.replace('<video ref="r2" offset', '<video ref="r2" lane="0" offset', 1)
+    (projects_dir / "lane0.fcpxml").write_text(text)
+    result = _cut(
+        path="lane0.fcpxml", ranges=[{"start": "3", "end": "5"}], pad_before_s=0, pad_after_s=0
+    )
+    clip = _seq(projects_dir / result["output"]).find("spine/clip")
+    assert clip is not None and clip.find("video") is not None
+    assert [r["name"] for r in result["removed_connected"]] == ["overlay"]
+
+
+def test_item_without_duration_after_the_ranges_is_not_read(projects_dir):
+    """長さの分からない要素でも、指定した範囲より後ろにあるなら、粗編集は作れる。"""
+    name = _write_spine(
+        projects_dir,
+        "no_duration_tail.fcpxml",
+        '<asset-clip ref="r2" offset="0s" name="b" start="0s" duration="10s" format="r1"/>'
+        '<title ref="r2" offset="10s" name="caption" start="0s"/>',
+        "20s",
+    )
+    result = _cut(path=name, ranges=[{"start": "2", "end": "4"}], pad_before_s=0, pad_after_s=0)
+    assert result["duration_seconds"] == 2
