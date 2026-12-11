@@ -118,11 +118,13 @@ def build_rough_cut(
         new_start = cursor
         for item in items:
             offset = parse_time(item.get("offset", "0s"))
-            if offset >= b:  # この範囲より後ろ (長さを読む必要がない)
+            if offset >= b:  # 映像はこの範囲より後ろ (J カットの音声だけが入ることはある)
+                _refuse_audio_only(root, item, offset, a, b, t0, t1)
                 continue
             duration = item_duration(root, item)
             lo, hi = max(a, offset), min(b, offset + duration)
             if lo >= hi:
+                _refuse_audio_only(root, item, offset, a, b, t0, t1)
                 continue
             if lo == offset and hi == offset + duration and has_time_remap(item):
                 # 速度を変えたクリップも、丸ごと使うなら置く位置を変えるだけで済む
@@ -248,6 +250,40 @@ def _plan(
         else:
             merged.append((t0, t1))
     return merged
+
+
+def _refuse_audio_only(
+    root: ET.Element,
+    item: ET.Element,
+    offset: Fraction,
+    a: Fraction,
+    b: Fraction,
+    t0: Fraction,
+    t1: Fraction,
+) -> None:
+    """映像は範囲の外でも、J/L カットの音声だけが範囲に入るクリップを断る。
+
+    映像の無い部分だけを残すことはできず、外すとその範囲で聞こえていた音声が消える。
+    黙って消さないよう、未対応としてエラーにする。
+    """
+    a_start_text = item.get("audioStart")
+    a_dur_text = item.get("audioDuration")
+    if a_start_text is None and a_dur_text is None:
+        return
+    start = parse_time(item.get("start", "0s"))
+    a0 = parse_time(a_start_text) if a_start_text is not None else start
+    a1 = a0 + (parse_time(a_dur_text) if a_dur_text is not None else item_duration(root, item))
+    # 音声の範囲を、タイムラインの時刻に直す
+    audio_lo, audio_hi = offset + (a0 - start), offset + (a1 - start)
+    if audio_lo < b and a < audio_hi:
+        raise FcpAssistError(
+            f"{float(t0):g}〜{float(t1):g} 秒の範囲に、映像は範囲の外で、音声だけが入るクリップ"
+            f"「{item.get('name', '')}」があります (J/L カット。未対応)。",
+            hint=(
+                "そのまま切り出すと、その音声が消えます。範囲を広げてクリップの映像を含めるか、"
+                "FCP で音声のずらしを戻してから書き出してください。"
+            ),
+        )
 
 
 def _check_supported(item: ET.Element, t0: Fraction, t1: Fraction) -> None:
