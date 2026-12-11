@@ -666,3 +666,31 @@ def test_clip_without_duration_and_start_reads_start_as_zero(projects_dir):
     )
     result = _cut(path=name, ranges=[{"start": "25", "end": "30"}], pad_before_s=0, pad_after_s=0)
     assert result["duration_seconds"] == 5
+
+
+def test_range_with_only_the_audio_of_an_l_cut_is_refused(projects_dir):
+    """10〜12 秒には c1 の音声 (L カット) だけが入る。外すと音声が消えるので断る。"""
+    name = _l_cut(projects_dir)
+    with pytest.raises(FcpAssistError, match="音声だけが入るクリップ「c1」"):
+        _cut(path=name, ranges=[{"start": "10", "end": "12"}], pad_before_s=0, pad_after_s=0)
+    assert not (projects_dir / "l_cut.roughcut.fcpxml").exists()
+
+
+def test_range_with_only_the_audio_of_a_j_cut_is_refused(projects_dir):
+    """9〜10 秒には c2 の音声 (J カット、1 秒前から) だけが入る。"""
+    name = _write_spine(
+        projects_dir,
+        "j_cut.fcpxml",
+        '<asset-clip ref="r2" offset="0s" name="c1" start="0s" duration="10s" format="r1"/>'
+        '<asset-clip ref="r2" offset="10s" name="c2" start="5s" duration="10s" '
+        'audioStart="4s" audioDuration="11s" format="r1"/>',
+        "20s",
+    )
+    with pytest.raises(FcpAssistError, match="音声だけが入るクリップ「c2」"):
+        _cut(path=name, ranges=[{"start": "8", "end": "10"}], pad_before_s=0, pad_after_s=0)
+
+
+def test_audio_outside_the_range_is_not_refused(projects_dir):
+    name = _l_cut(projects_dir)
+    result = _cut(path=name, ranges=[{"start": "13", "end": "15"}], pad_before_s=0, pad_after_s=0)
+    assert result["duration_seconds"] == 2
