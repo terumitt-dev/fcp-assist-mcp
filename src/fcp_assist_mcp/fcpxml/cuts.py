@@ -109,6 +109,8 @@ def build_rough_cut(
     dropped: list[dict[str, Any]] = []
     cursor = Fraction(0)  # 新しいタイムラインでの位置 (先頭からの時間)
     items = [c for c in seq.spine if c.tag != "transition"]
+    taken_ids = {e.get("id") for e in root.iter() if e.get("id")}  # 文書で使われている ID
+    placed_ids: set[str] = set()  # 新しい spine に置いた ID
     for number, (t0, t1) in enumerate(windows, start=1):
         a, b = seq.tc_start + t0, seq.tc_start + t1
         new_start = cursor
@@ -120,6 +122,7 @@ def build_rough_cut(
                 continue
             _check_supported(item, t0, t1)
             piece = _trim(item, offset, lo, hi, seq.tc_start + cursor, seq, dropped)
+            _make_style_ids_unique(piece, taken_ids, placed_ids)
             new_spine.append(piece)
             cursor += hi - lo
         if cursor == new_start:  # 範囲がタイムラインの外 (クリップが無い)
@@ -277,6 +280,34 @@ def _trim(
     if len(piece) == 0:  # 見た目の整形: 子要素がすべて外れたら、空の要素にする
         piece.text = None
     return piece
+
+
+def _make_style_ids_unique(piece: ET.Element, taken: set[str | None], placed: set[str]) -> None:
+    """タイトルの文字スタイルの ID (text-style-def/@id) を、出力の中で一意にする。
+
+    同じタイトルを複数に分けると、複製した定義の ID が重なる (DTD では ID は文書内で一意)。
+    2 つめ以降の複製は新しい ID に付け直し、同じ複製の中の参照 (text-style/@ref) も直す。
+    """
+    renamed: dict[str, str] = {}
+    for definition in piece.iter("text-style-def"):
+        old_id = definition.get("id")
+        if not old_id:
+            continue
+        if old_id in placed:
+            n = 2
+            while f"{old_id}-{n}" in taken or f"{old_id}-{n}" in placed:
+                n += 1
+            new_id = f"{old_id}-{n}"
+            definition.set("id", new_id)
+            renamed[old_id] = new_id
+            placed.add(new_id)
+        else:
+            placed.add(old_id)
+    if renamed:
+        for style in piece.iter("text-style"):
+            ref = style.get("ref")
+            if ref in renamed:
+                style.set("ref", renamed[ref])
 
 
 def _keep_marker(

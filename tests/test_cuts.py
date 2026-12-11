@@ -442,3 +442,37 @@ def test_events_left_empty_are_removed(projects_dir):
     result = _cut(path="two_events.fcpxml", ranges=[{"start": "1", "end": "2"}], project="Game 1")
     events = _root(projects_dir / result["output"]).findall(".//event")
     assert [e.get("name") for e in events] == ["Example Event"]
+
+
+def test_split_title_gets_unique_style_ids(projects_dir):
+    """1 つのタイトルを 2 つに分けても、文字スタイルの ID (text-style-def/@id) が重ならない。"""
+    text = (projects_dir / "sample_30p.fcpxml").read_text()
+    old = (
+        '<asset-clip ref="r2" offset="0s" name="clip30" start="33000/3000s" '
+        'duration="30000/3000s" format="r1" tcFormat="NDF"/>'
+    )
+    new = (
+        '<title ref="r2" offset="0s" name="caption" start="0s" duration="30000/3000s">'
+        '<text><text-style ref="ts1">Hi</text-style></text>'
+        '<text-style-def id="ts1"><text-style font="Helvetica"/></text-style-def>'
+        "</title>"
+    )
+    assert old in text
+    (projects_dir / "title.fcpxml").write_text(text.replace(old, new, 1))
+    result = _cut(
+        path="title.fcpxml",
+        ranges=[{"start": "1", "end": "2"}, {"start": "5", "end": "6"}],
+        pad_before_s=0,
+        pad_after_s=0,
+    )
+    root = _root(projects_dir / result["output"])
+    ids = [e.get("id") for e in root.iter() if e.get("id")]
+    assert len(ids) == len(set(ids))
+    titles = root.findall(".//spine/title")
+    assert len(titles) == 2
+    for title in titles:
+        definition = title.find("text-style-def")
+        style = title.find("text/text-style")
+        assert definition is not None and style is not None
+        assert style.get("ref") == definition.get("id")
+    assert [t.find("text-style-def").get("id") for t in titles] == ["ts1", "ts1-2"]
