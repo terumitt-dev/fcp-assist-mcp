@@ -203,3 +203,17 @@ def item_duration(root: ET.Element, item: ET.Element) -> Fraction:
         f"「{item.get('name', item.tag)}」({item.tag}) の長さ (duration) が分かりません。",
         hint="FCP から書き出し直した FCPXML を使ってください。",
     )
+
+
+def is_connected(child: ET.Element) -> bool:
+    """クリップの子要素が、接続されたもの (接続クリップ・接続したストーリーライン) か。
+
+    lane が無いか lane="0" の子要素は、親のクリップ自身の中身 (DTD: 0 は省略と同じ)。
+    """
+    lane = child.get("lane")
+    if lane is None:
+        return False
+    try:
+        return int(lane) != 0
+    except ValueError:
+        return True  # 読めない lane は、安全側 (接続されたもの) として扱う

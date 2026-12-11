@@ -144,7 +144,7 @@ def add_markers(
 def _find_item(root: ET.Element, items: list[ET.Element], absolute: Fraction) -> ET.Element | None:
     for item in items:
         offset = parse_time(item.get("offset", "0s"))
-        if offset > absolute:  # この先の要素は、すべて指定の時刻より後
+        if offset > absolute:  # この要素は指定の時刻より後ろ (長さを読む必要がない)
             continue
         duration = item_duration(root, item)
         if offset <= absolute < offset + duration:
