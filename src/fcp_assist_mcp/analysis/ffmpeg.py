@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess  # noqa: S404
@@ -266,13 +267,18 @@ def grab_frame(
             "pipe:1",
         ]
         data = bytearray()
+        # 途中で止めるとき (画像が大きすぎるなど) に、ffmpeg をすぐ終わらせるため、
+        # closing で読み取り側を必ず閉じる (閉じると _run_streaming の後始末が走る)。
         try:
-            for chunk in _run_streaming(cmd, timeout_s=timeout_s, chunk_bytes=CHUNK_BYTES):
-                data += chunk
-                if len(data) > MAX_FRAME_BYTES:
-                    raise FcpAssistError(
-                        "画像が大きすぎます。", hint="width を小さくしてください。"
-                    )
+            with contextlib.closing(
+                _run_streaming(cmd, timeout_s=timeout_s, chunk_bytes=CHUNK_BYTES)
+            ) as chunks:
+                for chunk in chunks:
+                    data += chunk
+                    if len(data) > MAX_FRAME_BYTES:
+                        raise FcpAssistError(
+                            "画像が大きすぎます。", hint="width を小さくしてください。"
+                        )
         except _Timeout:
             raise FcpAssistError(
                 "画像の取り出しが時間切れになりました。",

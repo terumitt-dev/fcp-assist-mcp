@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 from dataclasses import dataclass
@@ -123,8 +124,10 @@ def analyze_audio_peaks_file(
     media, display = resolve_media_file(path, media_roots())
 
     builder = peaks.EnvelopeBuilder()
-    for chunk in stream_pcm(media, start=start_s, duration=duration_s):
-        builder.feed(chunk)
+    # 途中で例外が起きても ffmpeg をすぐ終わらせるため、読み取り側を必ず閉じる
+    with contextlib.closing(stream_pcm(media, start=start_s, duration=duration_s)) as chunks:
+        for chunk in chunks:
+            builder.feed(chunk)
     if builder.samples == 0:
         raise FcpAssistError(
             "音声を読み取れませんでした (指定した区間に音声がありません)。",
@@ -192,15 +195,17 @@ def analyze_motion_file(
     media, display = resolve_media_file(path, media_roots())
 
     builder = motion.MotionBuilder()
-    for chunk in stream_gray_frames(
+    frames = stream_gray_frames(
         media,
         fps=params.fps,
         width=motion.FRAME_WIDTH,
         height=motion.FRAME_HEIGHT,
         start=start_s,
         duration=duration_s,
-    ):
-        builder.feed(chunk)
+    )
+    with contextlib.closing(frames) as chunks:  # 途中で例外が起きても ffmpeg をすぐ終わらせる
+        for chunk in chunks:
+            builder.feed(chunk)
     if builder.frames == 0:
         raise FcpAssistError(
             "映像を読み取れませんでした (指定した区間に映像がありません)。",
@@ -288,6 +293,19 @@ def _new_frames_dir(root_dir: Path, media: Path) -> Path:
     )
 
 
+def _remove_partial(out_dir: Path | None, written: list[Path]) -> None:
+    """途中で失敗したとき、このツールが書いたファイルと、作ったフォルダだけを消す。
+
+    ほかのファイルが入っていれば (誰かが置いた場合)、フォルダは消さずに残す。
+    """
+    for path in written:
+        with contextlib.suppress(OSError):
+            path.unlink()
+    if out_dir is not None:
+        with contextlib.suppress(OSError):
+            out_dir.rmdir()  # 空でなければ OSError になり、消さない
+
+
 def extract_frames_file(
     path: str,
     range_inputs: list[dict[str, Any]],
@@ -337,51 +355,59 @@ def extract_frames_file(
     root_dir = allowed_root()
     media, display = resolve_media_file(path, media_roots())
 
-    grabbed: list[tuple[int, float, bytes, str]] = []
+    # 1 枚ずつ取り出して、すぐ保存する (全部の画像を同時にメモリに持たない)。
+    # 保存先フォルダは、最初の 1 枚が取り出せたときに作る (1 枚も無ければ作らない)。
+    # 途中で失敗したら、このツールが作ったファイルとフォルダだけを消して、何も残さない。
+    out_dir: Path | None = None
+    written: list[Path] = []
+    frames: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
-    for number, at in planned:
-        frame = grab_frame(media, at, width=width)
-        if frame is None:
-            skipped.append(
-                {"range": number, "time": f"{at:.3f}", "reason": "この位置に映像がありません"}
+    images: list[tuple[bytes, str]] = []
+    inline_bytes = 0
+    try:
+        for number, at in planned:
+            frame = grab_frame(media, at, width=width)
+            if frame is None:
+                skipped.append(
+                    {"range": number, "time": f"{at:.3f}", "reason": "この位置に映像がありません"}
+                )
+                continue
+            data, fmt = frame
+            if out_dir is None:
+                out_dir = _new_frames_dir(root_dir, media)
+            ext = "jpg" if fmt == "jpeg" else fmt
+            dest = out_dir / f"{len(frames) + 1:02d}-range{number:02d}-{at:.3f}s.{ext}"
+            try:
+                write_new_file(dest, data, 0o644)
+            except OSError:
+                raise FcpAssistError(
+                    "画像を保存できませんでした。",
+                    hint="保存先のフォルダの書き込み権限と空き容量を確認してください。",
+                ) from None
+            written.append(dest)
+            included = (
+                include_images
+                and len(images) < MAX_INLINE_IMAGES
+                and inline_bytes + len(data) <= MAX_INLINE_BYTES
             )
-            continue
-        grabbed.append((number, at, frame[0], frame[1]))
-    if not grabbed:
+            if included:
+                images.append((data, fmt))
+                inline_bytes += len(data)
+            frames.append(
+                {
+                    "range": number,
+                    "time": f"{at:.3f}",
+                    "file": rel_to_root(dest, root_dir),
+                    "image_included": included,
+                }
+            )
+    except BaseException:
+        _remove_partial(out_dir, written)
+        raise
+    if out_dir is None:
         raise FcpAssistError(
             "指定した範囲から画像を 1 枚も取り出せませんでした。",
             hint="範囲が動画の長さの中に収まっているか確認してください。",
-        )
-
-    out_dir = _new_frames_dir(root_dir, media)
-    frames: list[dict[str, Any]] = []
-    images: list[tuple[bytes, str]] = []
-    inline_bytes = 0
-    for index, (number, at, data, fmt) in enumerate(grabbed, start=1):
-        ext = "jpg" if fmt == "jpeg" else fmt
-        dest = out_dir / f"{index:02d}-range{number:02d}-{at:.3f}s.{ext}"
-        try:
-            write_new_file(dest, data, 0o644)
-        except OSError:
-            raise FcpAssistError(
-                "画像を保存できませんでした。",
-                hint="保存先のフォルダの書き込み権限と空き容量を確認してください。",
-            ) from None
-        included = (
-            include_images
-            and len(images) < MAX_INLINE_IMAGES
-            and inline_bytes + len(data) <= MAX_INLINE_BYTES
-        )
-        if included:
-            images.append((data, fmt))
-            inline_bytes += len(data)
-        frames.append(
-            {
-                "range": number,
-                "time": f"{at:.3f}",
-                "file": rel_to_root(dest, root_dir),
-                "image_included": included,
-            }
         )
     summary = {
         "media": display,
