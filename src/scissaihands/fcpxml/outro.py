@@ -41,10 +41,17 @@ class Tail:
 
 
 def tail_start(items: list[ET.Element]) -> int:
-    """spine の最後にある、締めに使える要素の並びの先頭の位置を返す (自動で決めるとき)。"""
+    """spine の最後にある、締めに使える要素の並びの先頭の位置を返す (自動で決めるとき)。
+
+    トランジションも越えて遡る (締めの内部のトランジションを見落として、後ろの一部だけを
+    選ばないため)。並びの先頭のトランジションは、本編と締めの継ぎ目なので、締めに含めない。
+    内部に残ったトランジションは、取り出すときに断る。
+    """
     index = len(items)
-    while index > 0 and items[index - 1].tag in _TAIL_TAGS:
+    while index > 0 and items[index - 1].tag in (_TAIL_TAGS | {"transition"}):
         index -= 1
+    while index < len(items) and items[index].tag == "transition":
+        index += 1
     if index == len(items):
         raise FcpAssistError(
             "締めにできる部分が見つかりません (最後が、背景・空白・タイトルではありません)。",
@@ -194,6 +201,7 @@ def append_tail(root: ET.Element, tail: Tail, project_name: str | None = None) -
     cursor = start
     # 複製先にすでにある書式の ID (テロップなど) とも重ならないようにする
     placed_styles: set[str] = {d.get("id", "") for d in root.iter("text-style-def")}
+    # 見た目の整形 (意味は変わらない): 要素の間の空白は、元の spine と同じにする
     last_tail = seq.spine[-1].tail if len(seq.spine) else seq.spine.text
     inner = seq.spine[0].tail if len(seq.spine) else seq.spine.text
     if len(seq.spine):

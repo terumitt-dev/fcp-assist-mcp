@@ -328,3 +328,22 @@ def test_notes_warn_about_linked_media_and_frame_rate(projects_dir):
         "outro"
     ]["notes"]
     assert any("フレームレート" in n for n in notes25)
+
+
+def test_auto_detection_refuses_a_transition_inside_the_tail(projects_dir):
+    """背景 → トランジション → 空白、のとき、空白だけを黙って選ばない。"""
+    root = _root(_with_transition(projects_dir, "<gap "))
+    with pytest.raises(FcpAssistError, match="トランジション"):
+        outro.extract_tail(root)
+
+
+def test_transition_at_the_junction_with_the_main_part_is_not_part_of_the_tail(projects_dir):
+    root = _root(_with_transition(projects_dir, '<video ref="r3"'))
+    assert [i.tag for i in outro.extract_tail(root).items] == ["video", "gap"]
+
+
+def test_plan_build_refuses_the_inner_transition_and_writes_nothing(projects_dir):
+    _with_transition(projects_dir, "<gap ")
+    with pytest.raises(FcpAssistError, match="トランジション"):
+        _build(projects_dir, {"outro": {"source": "with_transition.fcpxml"}})
+    assert not list(projects_dir.glob("*.draft*.fcpxml"))
