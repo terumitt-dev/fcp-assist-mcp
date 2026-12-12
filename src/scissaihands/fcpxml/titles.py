@@ -225,7 +225,7 @@ class TitleRequest:
     duration: Fraction | None = None  # 省略するとテンプレートの長さ
 
 
-def _version_tuple(text: str) -> tuple[int, ...]:
+def version_tuple(text: str) -> tuple[int, ...]:
     try:
         return tuple(int(part) for part in text.split("."))
     except ValueError:
@@ -297,8 +297,8 @@ def add_titles(
         template = templates[request.template]
         # 新しい版のタイトルを、古い版の文書に複製すると、古い版の定義では不正になることがある
         # (例: キーフレームの bezier は 1.15 から)。黙って不正なファイルを作らない。
-        target_version = _version_tuple(root.get("version", ""))
-        if _version_tuple(template.version) > target_version:
+        target_version = version_tuple(root.get("version", ""))
+        if version_tuple(template.version) > target_version:
             raise FcpAssistError(
                 f"{number} 件目: テンプレートの FCPXML の版 ({template.version}) が、"
                 f"付ける先の版 ({root.get('version', '')}) より新しいです。",
@@ -437,7 +437,7 @@ def _ensure_effect(root: ET.Element, effect: ET.Element, taken: set[str | None])
     for existing in resources.findall("effect"):
         if existing.get("uid") == uid:
             return existing.get("id", "")
-    new_id = _unique_id("r", taken)
+    new_id = unique_id("r", taken)
     clone = copy.deepcopy(effect)
     clone.set("id", new_id)
     clone.tail = resources[-1].tail if len(resources) else None
@@ -445,7 +445,7 @@ def _ensure_effect(root: ET.Element, effect: ET.Element, taken: set[str | None])
     return new_id
 
 
-def _unique_id(prefix: str, taken: set[str | None]) -> str:
+def unique_id(prefix: str, taken: set[str | None]) -> str:
     n = 1
     while f"{prefix}{n}" in taken:
         n += 1
@@ -517,7 +517,7 @@ def _clone(
     renamed: dict[str, str] = {}
     for definition in title.iter("text-style-def"):
         old_id = definition.get("id", "")
-        new_id = _unique_id("ts", taken)
+        new_id = unique_id("ts", taken)
         definition.set("id", new_id)
         renamed[old_id] = new_id
     for style in title.iter("text-style"):

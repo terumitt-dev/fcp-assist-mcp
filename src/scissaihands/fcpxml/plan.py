@@ -26,7 +26,7 @@ from fractions import Fraction
 from typing import Any
 
 from ..errors import FcpAssistError
-from . import cuts, slowmo, titles
+from . import cuts, outro, slowmo, titles
 from .timecode import format_time, parse_time, parse_user_time, snap_to_frame
 from .timeline import (
     SequenceInfo,
@@ -42,7 +42,10 @@ MAX_SLOWMO = 100
 MAX_TELOPS = 400
 MAX_REASON_LENGTH = 200
 MAX_TITLE_LENGTH = 120
-_TOP_KEYS = frozenset({"schema_version", "title", "clip_index", "cuts", "slowmo", "telops"})
+_TOP_KEYS = frozenset(
+    {"schema_version", "title", "clip_index", "cuts", "slowmo", "telops", "outro"}
+)
+MAX_SOURCE_LENGTH = 1024
 
 
 @dataclass(frozen=True)
@@ -70,12 +73,22 @@ class Telop:
 
 
 @dataclass(frozen=True)
+class Outro:
+    """締め。source は、締めの元になる過去の FCPXML (許可されたパス)。"""
+
+    source: str
+    from_index: int | None = None  # 省略すると、末尾の「背景・空白・タイトル」の並びを自動で選ぶ
+    reason: str = ""
+
+
+@dataclass(frozen=True)
 class Plan:
     title: str | None = None
     clip_index: int = 0
     cuts: list[Cut] = field(default_factory=list)
     slowmo: list[Slow] = field(default_factory=list)
     telops: list[Telop] = field(default_factory=list)
+    outro: Outro | None = None
 
 
 # --- 検査 -----------------------------------------------------------------------------------
@@ -185,7 +198,25 @@ def parse_plan(data: Any) -> Plan:
         parsed_telops.append(
             Telop(_seconds(item["time"], where), text, duration, template, _reason(item, where))
         )
-    return Plan(title, clip_index, parsed_cuts, parsed_slow, parsed_telops)
+    return Plan(
+        title, clip_index, parsed_cuts, parsed_slow, parsed_telops, _parse_outro(data.get("outro"))
+    )
+
+
+def _parse_outro(value: Any) -> Outro | None:
+    if value is None:
+        return None
+    where = " outro"
+    if not isinstance(value, dict):
+        raise _fail(where, "形式が不正です。", '{"source": "過去.fcpxmld"} の形にしてください。')
+    _no_unknown(value, frozenset({"source", "from_index", "reason"}), where)
+    source = value.get("source")
+    if not isinstance(source, str) or not 0 < len(source) <= MAX_SOURCE_LENGTH or "\x00" in source:
+        raise _fail(where, "source が不正です。", "締めの元にする過去の FCPXML のパスを書きます。")
+    index = value.get("from_index")
+    if index is not None and (isinstance(index, bool) or not isinstance(index, int) or index < 0):
+        raise _fail(where, "from_index が不正です。", "0 以上の整数にしてください。")
+    return Outro(source, index, _reason(value, where))
 
 
 # --- 人が読む形 ------------------------------------------------------------------------------
@@ -218,6 +249,16 @@ def describe(plan: Plan) -> list[str]:
     if plan.telops:
         lines.append(f"テロップ: {len(plan.telops)} 件")
         lines += [f"  {_mmss(t.time)}  「{t.text}」" for t in plan.telops]
+    if plan.outro:
+        which = (
+            "末尾の自動判定"
+            if plan.outro.from_index is None
+            else f"{plan.outro.from_index} 番目から"
+        )
+        lines.append(
+            f"締め: 「{plan.outro.source}」の{which}を、最後に付ける"
+            + (f"  ({plan.outro.reason})" if plan.outro.reason else "")
+        )
     return lines
 
 
@@ -268,8 +309,9 @@ def apply_plan(
     plan: Plan,
     templates: list[titles.Template],
     project_name: str | None = None,
+    outro_tail: outro.Tail | None = None,
 ) -> dict[str, Any]:
-    """root (FCPXML) に、プランの粗編集・スロー・テロップを、この順に適用する。
+    """root (FCPXML) に、プランの粗編集・スロー・テロップ・締めを、この順に適用する。
 
     root は呼び出し側が読み込んだ複製。途中で失敗したら例外にし、呼び出し側は保存しない。
     """
@@ -399,6 +441,13 @@ def apply_plan(
             chunk = requests[i : i + titles.MAX_TITLES_PER_CALL]
             placed += titles.add_titles(root, chunk, templates, result_name)
         summary["telops"] = placed
+    if plan.outro is not None:
+        if outro_tail is None:
+            raise FcpAssistError(
+                "締めの元の FCPXML が読み込まれていません。",
+                hint="outro.source を確認してください。",
+            )
+        summary["outro"] = outro.append_tail(root, outro_tail, result_name)  # 最後に付ける
     summary["project"] = result_name or seq.project_name
     summary["fd"] = format_time(fd)
     return summary

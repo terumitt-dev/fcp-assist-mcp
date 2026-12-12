@@ -56,7 +56,8 @@ AI (Claude Code / Codex) が `understand_video` の理解メモを読み、プ�
   "title": "試合 下書き",
   "cuts":   [{"start": 10, "end": 18.5, "reason": "打球音"}],
   "slowmo": [{"start": 12.3, "end": 13.1, "speed": 50, "reason": "打球"}],
-  "telops": [{"time": 12.5, "text": "ナイス！", "duration": 1.2, "template": 1}]
+  "telops": [{"time": 12.5, "text": "ナイス！", "duration": 1.2, "template": 1}],
+  "outro":  {"source": "過去の動画.fcpxmld", "reason": "いつもの締め"}
 }
 ```
 
@@ -65,6 +66,9 @@ AI (Claude Code / Codex) が `understand_video` の理解メモを読み、プ�
 
 `cuts` を省くと全体を残します。`slowmo` と `telops` は、残す範囲の中に置きます (外だと、理由を添えて断ります)。
 粗編集とスローで時間が動くので、あとの位置は自動で換算します。
+
+`outro` は、過去のプロジェクトの**末尾にある「背景・ロゴ・テロップ・空白」のまとまり**を、使っている効果やロゴの素材ごと
+複製して、最後に付けます (`from_index` で、締めの先頭の位置も指定できます)。付ける先に同じ効果・素材があれば、それを使います。
 
 ## コマンドで使う
 

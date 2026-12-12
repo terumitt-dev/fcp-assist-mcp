@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE fcpxml>
+<fcpxml version="1.15">
+    <resources>
+        <format id="r1" name="FFVideoFormat1080p30" frameDuration="100/3000s" width="1920" height="1080" colorSpace="1-1-1 (Rec. 709)"/>
+        <asset id="r2" name="body" uid="BODYUID0000000000000000000000001" start="0s" duration="600/30s" hasVideo="1" format="r1" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000">
+            <media-rep kind="original-media" src="file:///Volumes/Example/body.mov"/>
+        </asset>
+        <effect id="r3" name="オーガニック" uid=".../Generators.localized/Backgrounds.localized/Organic.localized/Organic.motn"/>
+        <format id="r4" name="FFVideoFormatRateUndefined"/>
+        <asset id="r5" name="ロゴ" uid="LOGOUID0000000000000000000000001" start="0s" duration="0s" hasVideo="1" format="r4">
+            <media-rep kind="original-media" src="file:///Volumes/Example/logo.png"/>
+        </asset>
+        <effect id="r6" name="カスタム" uid=".../Titles.localized/Build In:Out.localized/Custom.localized/Custom.moti"/>
+    </resources>
+    <library location="file:///Volumes/Example/Example.fcpbundle/">
+        <event name="Example Event">
+            <project name="Past" modDate="2026-12-01 10:00:00 +0900">
+                <sequence format="r1" duration="12000/3000s" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">
+                    <spine>
+                        <asset-clip ref="r2" offset="0s" name="body" start="0s" duration="6000/3000s" format="r1" tcFormat="NDF"/>
+                        <video ref="r3" offset="6000/3000s" name="オーガニック" start="3600s" duration="5400/3000s">
+                            <video ref="r5" lane="1" offset="3600s" name="ロゴ" start="3600s" duration="3000/3000s"/>
+                            <title ref="r6" lane="2" offset="3600s" name="部員募集中" start="3600s" duration="4000/3000s">
+                                <text>
+                                    <text-style ref="ts1">部員募集中!!</text-style>
+                                </text>
+                                <text-style-def id="ts1">
+                                    <text-style font="Helvetica" fontSize="135" fontColor="0.8 0.2 0.2 1" bold="1" alignment="center"/>
+                                </text-style-def>
+                            </title>
+                        </video>
+                        <gap name="ギャップ" offset="11400/3000s" start="3600s" duration="600/3000s"/>
+                    </spine>
+                </sequence>
+            </project>
+        </event>
+    </library>
+</fcpxml>
