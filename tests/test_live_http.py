@@ -56,8 +56,8 @@ def test_push_passes_the_file_to_fcp_without_a_shell(projects_dir, fake_open):
     [(args, kwargs)] = fake_open.calls
     assert args == [
         "/usr/bin/open",
-        "-a",
-        "Final Cut Pro",
+        "-b",
+        "com.apple.FinalCutApp",
         str(projects_dir / "sample_basic.fcpxml"),
     ]
     assert "shell" not in kwargs
@@ -124,7 +124,15 @@ def test_push_refuses_an_fcpxml_without_projects(projects_dir, fake_open):
     ("fake", "message"),
     [
         (
-            FakeOpen(1, "Unable to find application named 'Final Cut Pro'"),
+            FakeOpen(1, "Unable to find application with bundle identifier com.apple.FinalCutApp"),
+            "Final Cut Pro が見つかりません",
+        ),
+        (
+            FakeOpen(
+                1,
+                "LSCopyApplicationURLsForBundleIdentifier() failed while trying to determine "
+                "the application with bundle identifier com.apple.FinalCutApp.",
+            ),
             "Final Cut Pro が見つかりません",
         ),
         (FakeOpen(1, "LSOpenURLsWithRole() failed"), "渡せませんでした"),

@@ -18,7 +18,9 @@ from typing import Any
 
 from ..errors import FcpAssistError
 
-APP_NAME = "Final Cut Pro"
+# アプリ名は環境によって違う (例: "Final Cut Pro Creator Studio.app") ので、Bundle ID で指定する
+# (docs/environment.md の「Final Cut Pro について」)
+BUNDLE_ID = "com.apple.FinalCutApp"
 OPEN_COMMAND = "/usr/bin/open"
 TIMEOUT_S = 60  # FCP の起動に時間がかかっても待つ上限
 
@@ -42,7 +44,7 @@ def open_in_fcp(target: Path, *, runner: Runner | None = None) -> None:
         raise FcpAssistError("内部エラー: 取り込むファイルのパスが絶対パスではありません。")
     try:
         done = run(
-            [OPEN_COMMAND, "-a", APP_NAME, str(target)],
+            [OPEN_COMMAND, "-b", BUNDLE_ID, str(target)],
             capture_output=True,
             text=True,
             timeout=TIMEOUT_S,
@@ -60,7 +62,12 @@ def open_in_fcp(target: Path, *, runner: Runner | None = None) -> None:
         ) from None
     if done.returncode != 0:
         detail = (done.stderr or "").strip()
-        if "Unable to find application" in detail or "can't find application" in detail.lower():
+        lowered = detail.lower()
+        if (
+            "unable to find application" in lowered
+            or "can't find application" in lowered
+            or "bundle identifier" in lowered
+        ):
             raise FcpAssistError(
                 "Final Cut Pro が見つかりません。",
                 hint="Final Cut Pro が「アプリケーション」フォルダに入っているか確認してください。",
