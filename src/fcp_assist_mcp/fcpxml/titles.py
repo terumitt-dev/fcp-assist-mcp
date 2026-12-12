@@ -36,6 +36,7 @@ from .timeline import (
 )
 
 MAX_TITLES_PER_CALL = 100
+_FAR = Fraction(10**9)  # 「どこまでも」を表す、十分に大きな時間 (秒)
 MAX_TEXT_LENGTH = 100
 MIN_DURATION = Fraction(1, 10)
 MAX_DURATION = Fraction(30)
@@ -151,6 +152,14 @@ def extract_templates(root: ET.Element, source: int = 0) -> list[Template]:
     return result
 
 
+def _resource_identity(resource: ET.Element) -> str:
+    """resources の 1 つを、ファイル内の id に頼らず識別する文字列 (effect は uid、ほかは属性)。"""
+    if resource.tag == "effect":
+        return f"effect:{resource.get('uid', '')}"
+    attrs = sorted((k, v) for k, v in resource.attrib.items() if k != "id")
+    return f"{resource.tag}:{attrs}"
+
+
 def _appearance_key(template: Template) -> str:
     """見た目と動きを決めるものを、すべて含む文字列。文字・ID・長さ・場所だけが違うものは同じになる。
 
@@ -162,6 +171,12 @@ def _appearance_key(template: Template) -> str:
     for attr in ("offset", "duration", "name", "lane"):
         title.attrib.pop(attr, None)
     title.set("ref", template.effect.get("uid", ""))
+    # タイトルの中のフィルターなどの参照も、ファイル内の id ではなく、参照先の中身で比べる
+    # (別のファイルで、同じ id が別の effect を指していることがあるため)
+    for element in title.iter():
+        resource = template.resources.get(element.get("ref", ""))
+        if element is not title and resource is not None:
+            element.set("ref", _resource_identity(resource))
     renamed: dict[str, str] = {}
     for number, definition in enumerate(title.iter("text-style-def")):
         renamed[definition.get("id", "")] = f"style{number}"
@@ -323,7 +338,9 @@ def add_titles(
     for parent, request, template, absolute, duration in plans:
         clip_offset = parse_time(parent.get("offset", "0s"))
         local = parse_time(parent.get("start", "0s")) + (absolute - clip_offset)
-        lane = _free_lane(parent, occupied, local, local + duration, template.title.get("lane"))
+        lane = _free_lane(
+            root, parent, occupied, local, local + duration, template.title.get("lane")
+        )
         effect_id = _ensure_effect(root, template.effect, taken)
         title = _clone(template, request, effect_id, lane, local, duration, grid, taken, root)
         _insert_connected(parent, title)
@@ -356,6 +373,7 @@ def _find_parent(
 
 
 def _free_lane(
+    root: ET.Element,
     parent: ET.Element,
     occupied: dict[int, list[tuple[Fraction, Fraction, int]]],
     start: Fraction,
@@ -370,12 +388,20 @@ def _free_lane(
             continue
         try:
             lane = int(lane_text)
-            c_start = parse_time(child.get("offset", "0s"))
-            c_end = c_start + parse_time(child.get("duration", "0s"))
-        except (ValueError, FcpAssistError):
+        except ValueError:
             continue
-        if lane > 0:
-            busy.append((c_start, c_end, lane))
+        if lane <= 0:
+            continue
+        try:
+            c_start = parse_time(child.get("offset", "0s"))
+            # duration が省略された asset-clip は、素材の長さが既定値 (0 秒と見ない)
+            c_end = c_start + item_duration(root, child)
+        except FcpAssistError:
+            # 長さが分からないものは、親クリップのどこにでもあるものとして扱う
+            # (どの時間でも重ならない lane を選ぶ)
+            busy.append((-_FAR, _FAR, lane))
+            continue
+        busy.append((c_start, c_end, lane))
     try:
         lane = max(1, int(wanted)) if wanted is not None else 1
     except ValueError:

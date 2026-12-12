@@ -623,3 +623,83 @@ def test_clone_name_has_no_dangling_separator_when_the_template_name_has_no_effe
     )
     [title] = _titles(projects_dir / result["output"])
     assert title.get("name") == "ナイス"
+
+
+# --- 再レビューでの指摘への対応 --------------------
+
+
+def _with_filter_effect(projects_dir: Path, name: str, effect_id: str, uid: str) -> str:
+    """1 つ目のタイトルに、effect_id を参照するフィルターを付けたテンプレート元。"""
+    text = (projects_dir / "sample_titles.fcpxml").read_text()
+    text = text.replace(
+        '<effect id="r4"', f'<effect id="{effect_id}" name="F" uid="{uid}"/>\n<effect id="r4"', 1
+    )
+    text = text.replace("</title>", f'<filter-video ref="{effect_id}" name="x"/>\n</title>', 1)
+    (projects_dir / f"{name}.fcpxml").write_text(text)
+    return f"{name}.fcpxml"
+
+
+def test_filters_with_the_same_id_but_different_effects_are_different_templates(projects_dir):
+    """別々のファイルで、同じ id (r99) が別の effect を指していても、見た目が違うものは消えない。"""
+    a = _with_filter_effect(projects_dir, "fa", "r99", ".../Filters.localized/Blur.moti")
+    b = _with_filter_effect(projects_dir, "fb", "r99", ".../Filters.localized/Other.moti")
+    # フィルターが Blur / Other / Lower Third / フィルターなし
+    assert service.list_title_templates_file([a, b])["count"] == 4
+
+
+def test_the_same_filter_effect_under_different_ids_is_still_one_template(projects_dir):
+    a = _with_filter_effect(projects_dir, "fa", "r99", ".../Filters.localized/Blur.moti")
+    c = _with_filter_effect(projects_dir, "fc", "r7", ".../Filters.localized/Blur.moti")
+    assert (
+        service.list_title_templates_file([a, c])["count"] == 3
+    )  # 同じ effect なら、1 つにまとまる
+
+
+def _connected_variant(projects_dir: Path, name: str, old: str, new: str) -> str:
+    text = (
+        (projects_dir / "sample_connected.fcpxml")
+        .read_text()
+        .replace('<fcpxml version="1.13">', '<fcpxml version="1.15">')
+    )
+    assert old in text
+    (projects_dir / f"{name}.fcpxml").write_text(text.replace(old, new, 1))
+    return f"{name}.fcpxml"
+
+
+_OVERLAY = 'lane="1" offset="48/24s" name="overlay" start="0s" duration="48/24s"'
+
+
+def test_existing_connected_clip_with_an_omitted_duration_still_blocks_its_lane(projects_dir):
+    """duration を省略した asset-clip は、素材の長さが既定値 (0 秒ではない)。"""
+    target = _connected_variant(
+        projects_dir, "omitted", _OVERLAY, 'lane="1" offset="48/24s" name="overlay" start="0s"'
+    )
+    result = service.add_titles_file(target, [{"time": "3", "text": "x"}], TEMPLATES)
+    assert result["titles"][0]["lane"] == 2
+
+
+def test_connected_item_with_an_unknown_length_is_treated_as_always_busy(projects_dir):
+    """長さが分からない接続クリップがあっても、落ちずに、重ならない lane を選ぶ。"""
+    target = _connected_variant(
+        projects_dir,
+        "unknown",
+        '<asset-clip ref="r2" lane="1" offset="48/24s" name="overlay" start="0s" duration="48/24s"',
+        '<title ref="r3" lane="1" offset="48/24s" name="unknown length"',
+    )
+    # 閉じタグも合わせる (asset-clip → title)
+    text = (projects_dir / target).read_text()
+    first = text.index('<title ref="r3" lane="1" offset="48/24s" name="unknown length"')
+    close = text.index("</asset-clip>", first)
+    (projects_dir / target).write_text(
+        text[:close] + "</title>" + text[close + len("</asset-clip>") :]
+    )
+    result = service.add_titles_file(target, [{"time": "8", "text": "x"}], TEMPLATES)
+    assert result["titles"][0]["lane"] >= 2
+
+
+def test_connected_item_on_a_non_positive_lane_does_not_block_lane_one(projects_dir):
+    target = _connected_variant(
+        projects_dir, "negative", _OVERLAY, _OVERLAY.replace('lane="1"', 'lane="-1"')
+    )
+    result = service.add_titles_file(target, [{"time": "3", "text": "x"}], TEMPLATES)
+    assert result["titles"][0]["lane"] == 1
