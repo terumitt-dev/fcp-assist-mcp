@@ -63,7 +63,7 @@ Final Cut Pro (FCP) の編集を、Claude や ChatGPT から MCP 経由で支援
 | `cut_by_candidates` | 指定した範囲 (見せ場の候補) だけを時間順につないだ粗編集のプロジェクトを作り、新しい FCPXML (`<元の名前>.roughcut.fcpxml`) として保存する。各範囲の前後に余白 (既定 1 秒) を足し、重なる範囲はまとめる |
 | `build_profile` | 過去の完成版の FCPXML から、編集のくせ (カットの長さ、見せ場のマーカーの前後に残す長さ、1 分あたりのカット数など) を集計し、ジャンルごとのプロファイル (`profile.json`) として保存する |
 | `apply_profile` | プロファイルの値で各クリップを短くした粗編集を作り、新しい FCPXML (`<元の名前>.profiled.fcpxml`) として保存する |
-| `push_to_fcp` | FCPXML (`.fcpxml` / `.fcpxmld`) を、起動中の FCP に取り込ませる (Mac 専用)。FCP が起動していなければ起動する。ファイルは変更しない |
+| `push_to_fcp` | FCPXML (`.fcpxml` / `.fcpxmld`) を、起動中の FCP に取り込ませる (Mac 専用)。FCP が起動していなければ起動する。ファイルは変更しない。**既定では公開しない** (`--enable-push` か、環境変数 `FCP_ENABLE_PUSH=1` で有効) |
 
 `analyze_audio_peaks` や `analyze_motion` の結果の `start` / `end` は、そのまま `extract_frames` の範囲に使えます。
 `cut_by_candidates` で使うときは、`time_basis` を `"media"` にし、`clip_index` に分析した動画のクリップの index
@@ -95,6 +95,8 @@ Final Cut Pro (FCP) の編集を、Claude や ChatGPT から MCP 経由で支援
 
 `push_to_fcp` について:
 
+- **既定では、ツールとして公開しません。** 起動中の FCP に取り込ませる、副作用のある唯一のツールなので、
+  使いたいときだけ `--enable-push` を付けて起動するか、環境変数 `FCP_ENABLE_PUSH=1` を設定します (`1` 以外は無効)。
 - macOS の `open -b com.apple.FinalCutApp <ファイル>` で、ファイルを FCP に渡すだけです (Finder でダブルクリックしたときと同じ)。
   アプリ名は環境によって違う (例: `Final Cut Pro Creator Studio.app`) ので、Bundle ID で FCP を指定しています。
   FCP の画面の自動操作はしません。取り込みの確認や、同じ名前の項目があるときの選び方は、FCP の画面で行ってください。
@@ -114,8 +116,14 @@ FCP_PROJECTS_DIR=/path/to/your/fcpxml-folder FCP_MEDIA_DIRS=/path/to/your/videos
 - `http://127.0.0.1:8000/mcp` で待ち受けます。ポートの既定は 8000 です。
 - **この Mac の中からだけ接続できます。** 待ち受けは 127.0.0.1 に固定で、変えるオプションはありません。
   Host / Origin ヘッダも 127.0.0.1・localhost だけを受け付けます (ブラウザ経由の DNS リバインディング対策)。
-- 認証はありません。この Mac で動くほかのプログラムからは接続できるので、使わないときは止めてください。
-- 接続の例 (Claude Code): `claude mcp add --transport http fcp-assist-mcp http://127.0.0.1:8000/mcp`
+- **認証 (Bearer トークン) が必要です。** 起動のたびに、ランダムなトークンを作って、起動時に 1 回だけ標準エラーに表示します。
+  クライアントには、ヘッダ `Authorization: Bearer <トークン>` を付けてください。トークンがない、または違うリクエストは、
+  401 で断ります (Host / Origin の検査より先に確認します)。この Mac で動くほかのプログラムやほかのユーザーが、
+  あなたの FCP や許可フォルダを操作するのを防ぎます。
+  トークンを自分で決めるときは、環境変数 `FCP_HTTP_TOKEN` に、24 文字以上の英数字と `. _ ~ + / = -` だけの文字列を設定します
+  (短すぎるものや、使えない文字を含むものは、起動を断ります。この場合、トークンは表示しません)。
+- 接続の例 (Claude Code): `claude mcp add --transport http fcp-assist-mcp http://127.0.0.1:8000/mcp --header "Authorization: Bearer <トークン>"`
+  (オプションの書き方は、お使いのバージョンの `claude mcp add --help` で確認してください)
 - ChatGPT の Web 版のように、インターネット側から接続するには、トンネルなどで外に公開する必要があります。
   外に公開する方法は用意していません (要件定義の未確定事項: ChatGPT のどの画面で使うか)。
 
@@ -182,8 +190,8 @@ FCP と xmllint がある Mac では、FCP 内蔵の DTD による FCPXML の形
 - J/L カットの音声を残す範囲の端で切った出力が、FCP で意図どおりに聞こえること
 - **`push_to_fcp` で、起動中の FCP に実際に取り込めること**。`open -b com.apple.FinalCutApp` で FCPXML を渡すと取り込まれる、という前提で作っています。
   確認できたのは、`open` を呼ぶ引数とエラーの扱いの自動テストだけです。FCP が起動していないとき、取り込み先のライブラリを選ぶ画面が出るときの動きも未確認です
-- **HTTP で起動したサーバに、実際の MCP クライアント (Claude Code など) から接続できること**。
-  確認できたのは、自動テストで HTTP の初期化とツール一覧の取得ができることだけです
+- **HTTP で起動したサーバに、実際の MCP クライアント (Claude Code など) から、トークンつきで接続できること**。
+  確認できたのは、自動テストと、実際に起動して、トークンの有無・別の Host や Origin・別のアドレスからの接続を試した結果だけです
 - 接続クリップは読み取りのみ対応です (マーカー追加は spine 直下のクリップだけ)。入れ子のストーリーラインなど、
   読み取れない構造は結果の `omitted` に表示します
 

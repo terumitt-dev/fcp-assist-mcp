@@ -155,7 +155,15 @@ def test_push_failure_does_not_leak_the_command_output(projects_dir, monkeypatch
     assert str(projects_dir) not in str(exc.value)
 
 
-def test_push_tool_is_registered_with_honest_annotations():
+@pytest.fixture
+def push_tool():
+    """push_to_fcp を公開した状態にして、テストのあとで元 (非公開) に戻す。"""
+    srv.register_push_tool()
+    yield
+    srv.unregister_push_tool()
+
+
+def test_push_tool_is_registered_with_honest_annotations(push_tool):
     tools = {t.name: t for t in asyncio.run(srv.server.list_tools())}
     annotations = tools["push_to_fcp"].annotations
     assert annotations.read_only_hint is False
@@ -212,7 +220,7 @@ def http_server(projects_dir):
     import uvicorn
 
     port = _free_port()
-    config = uvicorn.Config(srv.http_app(), host=srv.HTTP_HOST, port=port, log_level="warning")
+    config = uvicorn.Config(srv.http_app(TOKEN), host=srv.HTTP_HOST, port=port, log_level="warning")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -226,16 +234,35 @@ def http_server(projects_dir):
     thread.join(timeout=10)
 
 
-def _post(port: int, body: dict, *, host: str | None = None, session: str | None = None):
+TOKEN = "test-token-" + "x" * 30
+
+
+def _post(
+    port: int,
+    body: dict,
+    *,
+    host: str | None = None,
+    session: str | None = None,
+    token: str | None = TOKEN,
+    authorization: str | None = None,
+    origin: str | None = None,
+    path: str | None = None,
+):
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream",
         "Host": host or f"127.0.0.1:{port}",
     }
+    if authorization is not None:
+        headers["Authorization"] = authorization
+    elif token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    if origin is not None:
+        headers["Origin"] = origin
     if session:
         headers["mcp-session-id"] = session
     request = urllib.request.Request(  # noqa: S310 (テストの localhost のみ)
-        f"http://127.0.0.1:{port}{srv.HTTP_PATH}",
+        f"http://127.0.0.1:{port}{path or srv.HTTP_PATH}",
         data=json.dumps(body).encode(),
         headers=headers,
         method="POST",
@@ -285,7 +312,8 @@ def test_http_server_answers_on_localhost_and_lists_the_tools(http_server):
     )
     assert status == 200
     names = {tool["name"] for tool in _json_from(text)["result"]["tools"]}
-    assert {"push_to_fcp", "fcp_read_timeline"} <= names
+    assert "fcp_read_timeline" in names
+    assert "push_to_fcp" not in names  # 既定では公開しない
 
 
 def test_http_server_refuses_other_host_names(http_server):
