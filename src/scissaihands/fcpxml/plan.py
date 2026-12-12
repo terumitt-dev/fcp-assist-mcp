@@ -286,7 +286,7 @@ def apply_plan(
     summary: dict[str, Any] = {}
     if plan.cuts:
         ranges = [cuts.CutRange(c.start, c.end) for c in plan.cuts]
-        windows = cuts._plan(  # noqa: SLF001 (同じパッケージの中で、換算を合わせるため)
+        windows = cuts.plan_windows(
             root, seq, ranges, Fraction(0), Fraction(0), "media", plan.clip_index
         )
         name = plan.title or f"{seq.project_name} 下書き"
@@ -301,17 +301,21 @@ def apply_plan(
             new_name=name,
         )
         result_name = name
+    elif plan.title:  # 粗編集をしないときも、できあがりのプロジェクトの名前は、プランのとおりにする
+        for project in root.iter("project"):
+            if project.find("sequence") is seq.element:
+                project.set("name", plan.title)
+        result_name = plan.title
     starts: list[Fraction] = []
     cursor = Fraction(0)
     for t0, t1 in windows:
         starts.append(cursor)
         cursor += t1 - t0
 
-    def to_cut_time(seconds: Fraction, what: str) -> tuple[Fraction, int]:
-        """動画の秒を、粗編集後のタイムラインの時刻にする。(時刻, 属する範囲の番号)。"""
-        raw = seconds + shift
+    def locate(raw: Fraction, what: str, seconds: Fraction) -> int:
+        """素材のタイムラインの時刻 raw が、残す範囲のどれに入るか (終わりは含まない)。"""
         if not windows:
-            if not lower <= raw <= upper:
+            if not lower <= raw < upper:
                 raise FcpAssistError(
                     f"{what}の時刻 {float(seconds):g} 秒は、クリップで使われている範囲の外です。",
                     hint=(
@@ -319,27 +323,48 @@ def apply_plan(
                         "指定してください。"
                     ),
                 )
-            return raw, 0
+            return 0
         for number, (t0, t1) in enumerate(windows):
-            if t0 <= raw <= t1:
-                return starts[number] + (raw - t0), number
+            if t0 <= raw < t1:  # 終わりの時刻は、その範囲には入らない (次の範囲の場面になるため)
+                return number
         raise FcpAssistError(
             f"{what}の時刻 {float(seconds):g} 秒は、残す範囲の外です。",
             hint="cuts で残す範囲の中に入れるか、cuts に範囲を足してください。",
         )
+
+    def to_cut_time(seconds: Fraction, what: str) -> Fraction:
+        """動画の秒を、粗編集後のタイムラインの時刻にする。"""
+        raw = seconds + shift
+        number = locate(raw, what, seconds)
+        if not windows:
+            return raw
+        return starts[number] + (raw - windows[number][0])
+
+    def to_cut_range(start: Fraction, end: Fraction, what: str) -> tuple[Fraction, Fraction]:
+        """範囲 (開始・終わり) を、粗編集後の時刻にする。終わりは、範囲の終端と同じでもよい。"""
+        raw_start, raw_end = start + shift, end + shift
+        number = locate(raw_start, f"{what}の開始", start)
+        t0, t1 = windows[number] if windows else (lower, upper)
+        if raw_end > t1:
+            if raw_end <= (upper if not windows else windows[-1][1]):
+                raise FcpAssistError(
+                    f"{what}が、残す範囲の境目をまたいでいます。",
+                    hint="範囲を、1 つの残す範囲の中に収めてください。",
+                )
+            raise FcpAssistError(
+                f"{what}の終わり {float(end):g} 秒は、残す範囲の外です。",
+                hint="cuts で残す範囲の中に入れるか、cuts に範囲を足してください。",
+            )
+        base = starts[number] if windows else Fraction(0)
+        origin = t0 if windows else Fraction(0)
+        return base + (raw_start - origin), base + (raw_end - origin)
 
     # 2. スロー (粗編集後の時刻で適用する)
     slow_after: list[tuple[Fraction, Fraction, Fraction]] = []
     if plan.slowmo:
         specs: list[slowmo.SlowSpec] = []
         for n, s in enumerate(plan.slowmo, start=1):
-            a, wa = to_cut_time(s.start, f"スロー {n} 件目の開始")
-            b, wb = to_cut_time(s.end, f"スロー {n} 件目の終わり")
-            if wa != wb:
-                raise FcpAssistError(
-                    f"スロー {n} 件目が、残す範囲の境目をまたいでいます。",
-                    hint="スローの範囲を、1 つの残す範囲の中に収めてください。",
-                )
+            a, b = to_cut_range(s.start, s.end, f"スロー {n} 件目")
             specs.append(slowmo.SlowSpec(a, b, s.speed))
         seq_now = pick_sequence(root, result_name)
         summary["slowmo"] = slowmo.apply_slowmo(root, specs, result_name, time_basis="timeline")
@@ -348,7 +373,7 @@ def apply_plan(
         )
 
     def to_final_time(seconds: Fraction, what: str) -> Fraction:
-        t, _ = to_cut_time(seconds, what)
+        t = to_cut_time(seconds, what)
         shifted = t
         for start, source_len, speed in slow_after:
             extra = source_len * (1 / speed - 1)
@@ -369,7 +394,11 @@ def apply_plan(
             )
             for n, t in enumerate(plan.telops, start=1)
         ]
-        summary["telops"] = titles.add_titles(root, requests, templates, result_name)
+        placed: list[dict[str, Any]] = []
+        for i in range(0, len(requests), titles.MAX_TITLES_PER_CALL):  # 1 回の上限ごとに分ける
+            chunk = requests[i : i + titles.MAX_TITLES_PER_CALL]
+            placed += titles.add_titles(root, chunk, templates, result_name)
+        summary["telops"] = placed
     summary["project"] = result_name or seq.project_name
     summary["fd"] = format_time(fd)
     return summary

@@ -368,3 +368,85 @@ def test_telops_stay_on_target_for_other_speeds(projects_dir, speed):
     placed = dict(_title_times(root))
     assert source_at(root, placed["後ろ"]) == 30
     assert source_at(root, placed["前"]) == 5
+
+
+# --- レビュー指摘: 範囲の終わり / 件数 / プロジェクト名 / 指数表記 ----------------------------
+
+
+def test_telop_exactly_at_the_end_of_a_kept_range_is_refused(projects_dir):
+    """残す範囲の終わりの時刻は、その範囲の場面ではない (黙って次の範囲の場面に付けない)。"""
+    data = {
+        **BASE,
+        "cuts": [{"start": 10, "end": 20}, {"start": 30, "end": 40}],
+        "telops": [{"time": 20, "text": "a", "duration": 1}],
+    }
+    plan_file = _write_plan(projects_dir, data)
+    with pytest.raises(FcpAssistError, match="残す範囲の外"):
+        service.build_from_plan_file(RAW, plan_file, template_sources=TEMPLATES)
+    assert not list(projects_dir.glob("*.draft*.fcpxml"))
+
+
+def test_telop_just_before_the_end_is_accepted_and_at_the_start_too(projects_dir):
+    data = {
+        **BASE,
+        "cuts": [{"start": 10, "end": 20}, {"start": 30, "end": 40}],
+        "telops": [
+            {"time": 10, "text": "先頭", "duration": 1},
+            {"time": 19.9, "text": "終わりの手前", "duration": 0.5},
+            {"time": 30, "text": "2つ目の先頭", "duration": 1},
+        ],
+    }
+    root = _root(projects_dir / _build(projects_dir, data, template_sources=TEMPLATES)["output"])
+    placed = dict(_title_times(root))
+    assert source_at(root, placed["先頭"]) == 10
+    assert source_at(root, placed["2つ目の先頭"]) == 30
+    assert abs(float(source_at(root, placed["終わりの手前"])) - 19.9) < 0.04
+
+
+def test_slowmo_may_end_exactly_at_the_end_of_a_kept_range(projects_dir):
+    data = {
+        **BASE,
+        "cuts": [{"start": 10, "end": 20}, {"start": 30, "end": 40}],
+        "slowmo": [{"start": 19, "end": 20, "speed": 50}],
+        "telops": [{"time": 35, "text": "後ろ", "duration": 1}],
+    }
+    root = _root(projects_dir / _build(projects_dir, data, template_sources=TEMPLATES)["output"])
+    assert source_at(root, dict(_title_times(root))["後ろ"]) == 35
+
+
+def test_slowmo_starting_at_the_end_of_a_range_is_refused(projects_dir):
+    data = {**BASE, "cuts": [{"start": 10, "end": 20}], "slowmo": [{"start": 20, "end": 21}]}
+    plan_file = _write_plan(projects_dir, data)
+    with pytest.raises(FcpAssistError, match="残す範囲の外"):
+        service.build_from_plan_file(RAW, plan_file)
+
+
+def test_more_telops_than_one_call_allows_are_still_built(projects_dir):
+    count = 230  # titles.MAX_TITLES_PER_CALL (100) を超える
+    data = {
+        **BASE,
+        "telops": [
+            {"time": i * 0.25, "text": f"t{i}", "duration": 0.2, "template": 1}
+            for i in range(count)
+        ],
+    }
+    root = _root(projects_dir / _build(projects_dir, data, template_sources=TEMPLATES)["output"])
+    placed = _title_times(root)
+    assert len(placed) == count
+    for text, at in placed[:: count // 10]:
+        # フレーム境界に合わせるので、1 フレーム (1/30 秒) 未満のずれは出る
+        assert abs(source_at(root, at) - Fraction(int(text[1:]), 4)) < Fraction(1, 30)
+
+
+def test_title_is_applied_even_without_cuts(projects_dir):
+    data = {**BASE, "title": "名前だけ", "slowmo": [{"start": 5, "end": 6}]}
+    result = _build(projects_dir, data)
+    root = _root(projects_dir / result["output"])
+    assert result["project"] == "名前だけ"
+    assert root.find(".//project").get("name") == "名前だけ"  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("value", [1e-05, 1e20, "1e1", "0x10", " ", "1,5"])
+def test_odd_number_forms_are_refused_with_a_clear_error(value):
+    with pytest.raises(FcpAssistError):
+        plans.parse_plan({**BASE, "cuts": [{"start": value, "end": 100}]})

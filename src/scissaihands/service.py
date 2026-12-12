@@ -1023,13 +1023,14 @@ def understand_video_file(
     return notes
 
 
-PLAN_SUFFIX = "plan.json"
+PLAN_STEM = "plan"
+PLAN_SUFFIX = f"{PLAN_STEM}.json"
 MAX_PLAN_BYTES = 1024 * 1024
 
 
 def _plan_names(stem: str) -> list[str]:
     stem = (stem or "edit")[:100]
-    return [f"{stem}.{PLAN_SUFFIX}"] + [f"{stem}.plan-{n}.json" for n in range(2, 100)]
+    return [f"{stem}.{PLAN_SUFFIX}"] + [f"{stem}.{PLAN_STEM}-{n}.json" for n in range(2, 100)]
 
 
 def save_plan_file(plan_data: dict[str, Any], name: str | None = None) -> dict[str, Any]:
@@ -1055,7 +1056,7 @@ def save_plan_file(plan_data: dict[str, Any], name: str | None = None) -> dict[s
         return {"plan": candidate, "description": plan.describe(parsed)}
     raise FcpAssistError(
         "プランの保存名の空きが見つかりません。",
-        hint=f"許可フォルダ内の古い *.{PLAN_SUFFIX[:-5]}*.json を整理してください。",
+        hint=f"許可フォルダ内の古い *.{PLAN_STEM}*.json を整理してください。",
     )
 
 

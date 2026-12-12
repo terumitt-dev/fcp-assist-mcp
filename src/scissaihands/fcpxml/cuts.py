@@ -104,7 +104,7 @@ def build_rough_cut(
         )
 
     seq = pick_sequence(root, project_name)
-    windows = _plan(root, seq, ranges, pad_before, pad_after, time_basis, clip_index)
+    windows = plan_windows(root, seq, ranges, pad_before, pad_after, time_basis, clip_index)
 
     new_spine = ET.Element("spine")
     pieces_info: list[dict[str, Any]] = []
@@ -185,7 +185,7 @@ def build_rough_cut(
     }
 
 
-def _plan(
+def plan_windows(
     root: ET.Element,
     seq: SequenceInfo,
     ranges: list[CutRange],
