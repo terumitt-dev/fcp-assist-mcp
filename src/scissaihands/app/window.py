@@ -6,10 +6,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRunnable, QSettings, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QApplication,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -26,6 +27,21 @@ from ..errors import FcpAssistError
 from . import logic, theme
 
 TITLE = "ScissAIhands"
+SETTING_WORKSPACE = "workspace"
+
+
+class Store:
+    """アプリの設定の保存先 (OS の標準の場所)。テストでは、同じ形の偽物に差し替える。"""
+
+    def __init__(self) -> None:
+        self._settings = QSettings("terumitt-dev", "ScissAIhands")
+
+    def get(self, key: str) -> str | None:
+        value = self._settings.value(key)
+        return str(value) if value else None
+
+    def set(self, key: str, value: str) -> None:
+        self._settings.setValue(key, value)
 
 
 class _Signals(QObject):
@@ -104,9 +120,10 @@ class DropZone(QFrame):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, workspace: Path) -> None:
+    def __init__(self, workspace: Path | None, store: Any = None) -> None:
         super().__init__()
-        self.workspace = workspace
+        self.workspace: Path | None = workspace
+        self.store = store
         self.source: Path | None = None
         self.setWindowTitle(TITLE)
         self.resize(980, 720)
@@ -142,8 +159,10 @@ class MainWindow(QMainWindow):
         self.run.setObjectName("primary")
         self.run.setEnabled(False)
         self.open_folder = QPushButton("保存先を開く")
+        self.change_folder = QPushButton("保存先を変更…")
         actions.addWidget(self.run)
         actions.addWidget(self.open_folder)
+        actions.addWidget(self.change_folder)
         actions.addStretch(1)
         layout.addLayout(actions)
 
@@ -152,7 +171,7 @@ class MainWindow(QMainWindow):
         self.result.setPlaceholderText("調べた結果が、ここに出ます。")
         layout.addWidget(self.result, 1)
 
-        self.status = QLabel(f"保存先: {workspace}")
+        self.status = QLabel()
         self.status.setObjectName("muted")
         layout.addWidget(self.status)
 
@@ -160,6 +179,35 @@ class MainWindow(QMainWindow):
         self.video.dropped.connect(lambda paths: self._accept(self.video, paths, logic.SOURCE))
         self.run.clicked.connect(self._start)
         self.open_folder.clicked.connect(self._open_workspace)
+        self.change_folder.clicked.connect(self.choose_workspace)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        """保存先と、調べるボタンの状態を、いまの状況に合わせる。"""
+        if self.workspace is None:
+            self.status.setText("保存先が決まっていません。「保存先を変更…」で選んでください。")
+        else:
+            self.status.setText(f"保存先: {self.workspace}")
+        self.open_folder.setEnabled(self.workspace is not None)
+        self.run.setEnabled(self.workspace is not None and self.source is not None)
+
+    def choose_workspace(self) -> None:
+        """結果の保存先を、利用者に選んでもらう。選んだ場所は覚えておく。"""
+        start = str(self.workspace or Path.home())
+        chosen = QFileDialog.getExistingDirectory(self, "結果の保存先を選ぶ", start)
+        if chosen:
+            self.set_workspace(Path(chosen))
+
+    def set_workspace(self, folder: Path) -> bool:
+        try:
+            self.workspace = logic.apply_workspace(folder)
+        except FcpAssistError as exc:
+            self.result.setPlainText(f"保存先を変えられませんでした。\n{exc}")
+            return False
+        if self.store is not None:
+            self.store.set(SETTING_WORKSPACE, str(self.workspace))
+        self._refresh()
+        return True
 
     def _accept(self, zone: DropZone, paths: list[Path], role: str) -> None:
         items = logic.accept(paths, role)
@@ -168,10 +216,10 @@ class MainWindow(QMainWindow):
             accepted = [i for i in items if i.accepted]
             if accepted:
                 self.source = accepted[-1].path
-                self.run.setEnabled(True)
+                self._refresh()
 
     def _start(self) -> None:
-        if self.source is None:
+        if self.source is None or self.workspace is None:
             return
         self.run.setEnabled(False)
         self.result.setPlainText("調べています…")
@@ -181,14 +229,16 @@ class MainWindow(QMainWindow):
         self.pool.start(job)
 
     def _finished(self, notes: dict[str, Any]) -> None:
-        self.run.setEnabled(True)
+        self._refresh()
         self.result.setPlainText(summarize(notes))
 
     def _failed(self, message: str) -> None:
-        self.run.setEnabled(True)
+        self._refresh()
         self.result.setPlainText(f"うまくいきませんでした。\n{message}")
 
     def _open_workspace(self) -> None:
+        if self.workspace is None:
+            return
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices
 
@@ -216,10 +266,13 @@ def summarize(notes: dict[str, Any]) -> str:
 
 
 def run(argv: list[str] | None = None) -> int:
-    workspace = logic.prepare_workspace()
     app = QApplication(argv if argv is not None else sys.argv)
+    store = Store()
+    workspace = logic.resolve_workspace(store.get(SETTING_WORKSPACE))
     dark = QGuiApplication.styleHints().colorScheme() != Qt.ColorScheme.Light
     app.setStyleSheet(theme.stylesheet(theme.palette_for(dark)))
-    window = MainWindow(workspace)
+    window = MainWindow(workspace, store)
     window.show()
+    if workspace is None:  # 初回: 画面が出てから、保存先を選んでもらう
+        QTimer.singleShot(0, window.choose_workspace)
     return app.exec()

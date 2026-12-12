@@ -10,6 +10,7 @@ import pytest
 
 from scissaihands import security
 from scissaihands.app import logic
+from scissaihands.errors import FcpAssistError
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -82,16 +83,72 @@ def test_missing_file_is_refused_with_a_reason(files, projects_dir):
     assert not item.accepted and item.reason
 
 
-def test_workspace_uses_the_environment_variable(tmp_path, monkeypatch):
-    target = tmp_path / "ws"
-    monkeypatch.setenv(security.ENV_VAR, str(target))
-    assert logic.prepare_workspace() == target.resolve()
-    assert target.is_dir() and (target.stat().st_mode & 0o777) == 0o700
+# --- 保存先 -------------------------------------------------------------------------------
 
 
-def test_workspace_defaults_to_the_home_folder(tmp_path, monkeypatch):
+@pytest.fixture
+def no_env(monkeypatch):
     monkeypatch.delenv(security.ENV_VAR, raising=False)
+
+
+def test_apply_workspace_creates_the_chosen_folder_privately(tmp_path, no_env):
+    target = tmp_path / "ws" / "inner"
+    assert logic.apply_workspace(target) == target.resolve()
+    assert (target.stat().st_mode & 0o777) == 0o700
+    assert os.environ[security.ENV_VAR] == str(target.resolve())
+
+
+def test_existing_folder_permissions_are_left_alone(tmp_path, no_env):
+    target = tmp_path / "mine"
+    target.mkdir(mode=0o755)
+    logic.apply_workspace(target)
+    assert (target.stat().st_mode & 0o777) == 0o755
+
+
+@pytest.mark.parametrize("where", ["/", "~"])
+def test_root_and_home_cannot_be_the_workspace(where, no_env):
+    with pytest.raises(FcpAssistError, match="保存先にできません"):
+        logic.apply_workspace(Path(where).expanduser())
+    assert security.ENV_VAR not in os.environ
+
+
+def test_a_file_cannot_be_the_workspace(tmp_path, no_env):
+    f = tmp_path / "a.txt"
+    f.write_text("x")
+    with pytest.raises(FcpAssistError):
+        logic.apply_workspace(f)
+
+
+def test_unwritable_folder_is_refused(tmp_path, no_env):
+    target = tmp_path / "ro"
+    target.mkdir()
+    target.chmod(0o500)
+    try:
+        if os.access(target, os.W_OK):  # root で実行している場合など
+            pytest.skip("書き込めない状態を作れません")
+        with pytest.raises(FcpAssistError, match="書き込めません"):
+            logic.apply_workspace(target)
+    finally:
+        target.chmod(0o700)
+
+
+def test_environment_variable_wins_over_the_saved_folder(tmp_path, monkeypatch):
+    env_dir, saved = tmp_path / "env", tmp_path / "saved"
+    monkeypatch.setenv(security.ENV_VAR, str(env_dir))
+    assert logic.resolve_workspace(str(saved)) == env_dir.resolve()
+    assert not saved.exists()
+
+
+def test_saved_folder_is_used_when_there_is_no_environment_variable(tmp_path, no_env):
+    saved = tmp_path / "saved"
+    assert logic.resolve_workspace(str(saved)) == saved.resolve()
+
+
+def test_nothing_is_created_when_nothing_is_chosen(tmp_path, no_env, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    folder = logic.prepare_workspace()
-    assert folder == (tmp_path / logic.WORKSPACE_NAME).resolve()
-    assert os.environ[security.ENV_VAR] == str(folder)
+    assert logic.resolve_workspace(None) is None
+    assert list(tmp_path.iterdir()) == []  # 黙って既定のフォルダを作らない
+
+
+def test_unusable_saved_folder_falls_back_to_asking(no_env):
+    assert logic.resolve_workspace("/") is None

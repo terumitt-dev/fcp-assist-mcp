@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -17,7 +18,7 @@ from video_helpers import frames, write_video  # noqa: E402
 from scissaihands import security  # noqa: E402
 from scissaihands.analysis import speech  # noqa: E402
 from scissaihands.analysis.ffmpeg import find_ffmpeg  # noqa: E402
-from scissaihands.app import logic, theme, window  # noqa: E402
+from scissaihands.app import theme, window  # noqa: E402
 from scissaihands.errors import FcpAssistError  # noqa: E402
 
 
@@ -119,7 +120,7 @@ def test_analysis_runs_in_the_background_and_shows_the_result(win, tmp_path, mon
     qapp.processEvents()
     assert win.run.isEnabled()
     assert "音のピーク" in win.result.toPlainText()
-    assert (logic.default_workspace() / "game.notes.json").exists()
+    assert (win.workspace / "game.notes.json").exists()
 
 
 def test_failure_is_shown_without_crashing(win, qapp, tmp_path):
@@ -132,3 +133,56 @@ def test_failure_is_shown_without_crashing(win, qapp, tmp_path):
     qapp.processEvents()
     assert "うまくいきませんでした" in win.result.toPlainText()
     assert win.run.isEnabled()
+
+
+class _Store:
+    def __init__(self):
+        self.data = {}
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def set(self, key, value):
+        self.data[key] = value
+
+
+def test_without_a_workspace_nothing_can_run(qapp, tmp_path):
+    w = window.MainWindow(None, _Store())
+    video = tmp_path / "game.mov"
+    video.write_bytes(b"x")
+    w.video.dropEvent(_Drop([video]))
+    assert not w.run.isEnabled() and not w.open_folder.isEnabled()
+    assert "決まっていません" in w.status.text()
+    w.close()
+
+
+def test_choosing_a_workspace_enables_running_and_is_remembered(qapp, tmp_path, monkeypatch):
+    monkeypatch.delenv("FCP_PROJECTS_DIR", raising=False)
+    store = _Store()
+    w = window.MainWindow(None, store)
+    video = tmp_path / "game.mov"
+    video.write_bytes(b"x")
+    w.video.dropEvent(_Drop([video]))
+    chosen = tmp_path / "out"
+    monkeypatch.setattr(
+        window.QFileDialog, "getExistingDirectory", staticmethod(lambda *a, **k: str(chosen))
+    )
+    w.choose_workspace()
+    assert w.workspace == chosen.resolve() and w.run.isEnabled()
+    assert store.get(window.SETTING_WORKSPACE) == str(chosen.resolve())
+    w.close()
+
+
+def test_cancelled_dialog_changes_nothing(win, monkeypatch):
+    before = win.workspace
+    monkeypatch.setattr(
+        window.QFileDialog, "getExistingDirectory", staticmethod(lambda *a, **k: "")
+    )
+    win.choose_workspace()
+    assert win.workspace == before
+
+
+def test_bad_workspace_is_refused_with_a_message(win):
+    before = win.workspace
+    assert win.set_workspace(Path("/")) is False
+    assert win.workspace == before and "保存先にできません" in win.result.toPlainText()
