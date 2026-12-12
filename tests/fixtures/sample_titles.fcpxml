@@ -45,10 +45,20 @@
                             </title>
                             <title ref="r3" lane="1" offset="75000/3000s" name="Same - Basic Title" start="3600s" duration="6000/3000s">
                                 <param name="Position" key="9999/999166631/999166633/1/100/101" value="-100 200"/>
+                                <param name="Custom Speed" key="9999/1/2/3">
+                                    <keyframeAnimation>
+                                        <keyframe time="0s" value="0" interp="bezier"/>
+                                        <keyframe time="1s" value="1" interp="bezier"/>
+                                    </keyframeAnimation>
+                                </param>
                                 <text>
-                                    <text-style ref="ts4">Same style</text-style>
+                                    <text-style ref="ts4">Same look</text-style>
+                                    <text-style ref="ts5">🔥</text-style>
                                 </text>
                                 <text-style-def id="ts4">
+                                    <text-style font="Helvetica" fontSize="120" fontColor="0.9 0.2 0.9 1" bold="1" alignment="center"/>
+                                </text-style-def>
+                                <text-style-def id="ts5">
                                     <text-style font="Helvetica" fontSize="120" fontColor="0.9 0.2 0.9 1" bold="1" alignment="center"/>
                                 </text-style-def>
                             </title>

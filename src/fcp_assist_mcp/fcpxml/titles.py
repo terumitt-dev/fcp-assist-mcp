@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import copy
 import xml.etree.ElementTree as ET  # noqa: S405
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any
 
@@ -42,7 +42,7 @@ MAX_DURATION = Fraction(30)
 _EMOJI_RANGES = (
     (0x1F300, 0x1FAFF),  # 絵文字・記号・絵文字の拡張
     (0x1F1E6, 0x1F1FF),  # 国旗
-    (0x2600, 0x27BF),  # その他の記号・装飾記号
+    (0x2600, 0x27BF),  # その他の記号・装飾記号 (♪ ☆ なども、末尾にあれば絵文字のランとして分ける)
     (0x2B00, 0x2BFF),  # 矢印・星など
     (0x3030, 0x3030),
     (0x303D, 0x303D),
@@ -59,6 +59,7 @@ class Template:
     source: int  # template_sources の何番目のファイルか
     descriptor: dict[str, Any]
     version: str = ""  # 元の FCPXML の版 (例: "1.15")
+    resources: dict[str, ET.Element] = field(default_factory=dict)  # 元の resources (id → 要素)
 
 
 def _is_emoji(ch: str) -> bool:
@@ -100,12 +101,17 @@ def _title_text(title: ET.Element) -> str:
     return "".join("".join(run.itertext()) for run in text if run.tag == "text-style").strip()
 
 
-def _describe(title: ET.Element, effect: ET.Element, index: int) -> dict[str, Any]:
-    definition = title.find("text-style-def/text-style")
-    position = next(
+def _position_value(title: ET.Element) -> str | None:
+    """タイトルの位置 (param の「位置」/ Position の値)。"""
+    return next(
         (p.get("value") for p in title.findall("param") if p.get("name") in ("位置", "Position")),
         None,
     )
+
+
+def _describe(title: ET.Element, effect: ET.Element, index: int) -> dict[str, Any]:
+    definition = title.find("text-style-def/text-style")
+    position = _position_value(title)
     duration = title.get("duration")
     return {
         "index": index,
@@ -125,7 +131,8 @@ def _describe(title: ET.Element, effect: ET.Element, index: int) -> dict[str, An
 def extract_templates(root: ET.Element, source: int = 0) -> list[Template]:
     """FCPXML の中のタイトルを、テンプレートとして取り出す (文書の並び順)。"""
     resources = root.find("resources")
-    effects = {e.get("id"): e for e in resources.findall("effect")} if resources is not None else {}
+    everything = {e.get("id"): e for e in resources if e.get("id")} if resources is not None else {}
+    effects = {i: e for i, e in everything.items() if e.tag == "effect"}
     result: list[Template] = []
     for title in root.iter("title"):
         effect = effects.get(title.get("ref"))
@@ -138,34 +145,54 @@ def extract_templates(root: ET.Element, source: int = 0) -> list[Template]:
                 source=source,
                 descriptor={},
                 version=root.get("version", ""),
+                resources=everything,
             )
         )
     return result
 
 
+def _appearance_key(template: Template) -> str:
+    """見た目と動きを決めるものを、すべて含む文字列。文字・ID・長さ・場所だけが違うものは同じになる。
+
+    除くもの: 文字 (text の中身)、name、offset、duration、lane (どこに付けるかで変わるもの)、
+    text-style-def の id (付け替えられるもの)。種類 (effect) は uid で比べる。
+    太字・縁取り・回転・キーフレームなど、残りの設定が 1 つでも違えば、別のテンプレートにする。
+    """
+    title = copy.deepcopy(template.title)
+    for attr in ("offset", "duration", "name", "lane"):
+        title.attrib.pop(attr, None)
+    title.set("ref", template.effect.get("uid", ""))
+    renamed: dict[str, str] = {}
+    for number, definition in enumerate(title.iter("text-style-def")):
+        renamed[definition.get("id", "")] = f"style{number}"
+        definition.set("id", f"style{number}")
+    for style in title.iter("text-style"):
+        if style.get("ref") in renamed:
+            style.set("ref", renamed[style.get("ref", "")])
+    box = title.find("text")
+    if box is not None:
+        for run in box:
+            run.text = None
+    for element in title.iter():  # XML の整形用の空白は、見た目と関係ない
+        if element.text is not None and not element.text.strip():
+            element.text = None
+        if element.tail is not None and not element.tail.strip():
+            element.tail = None
+    return ET.tostring(title, encoding="unicode")
+
+
 def dedupe_templates(templates: list[Template]) -> list[Template]:
-    """見た目が同じテンプレートは、1 つにまとめる。index を振り直す。"""
-    seen: set[tuple[Any, ...]] = set()
+    """見た目と動きが完全に同じテンプレートだけを、1 つにまとめる。index を振り直す。
+
+    違いが少しでもあれば、別のテンプレートとして残す (太字だけ違う、動きだけ違う、など)。
+    """
+    seen: set[str] = set()
     unique: list[Template] = []
     for template in templates:
-        definition = template.title.find("text-style-def/text-style")
-        signature = (
-            template.effect.get("uid"),
-            definition.get("font") if definition is not None else None,
-            definition.get("fontSize") if definition is not None else None,
-            definition.get("fontColor") if definition is not None else None,
-            next(
-                (
-                    p.get("value")
-                    for p in template.title.findall("param")
-                    if p.get("name") in ("位置", "Position")
-                ),
-                None,
-            ),
-        )
-        if signature in seen:
+        key = _appearance_key(template)
+        if key in seen:
             continue
-        seen.add(signature)
+        seen.add(key)
         unique.append(template)
     for index, template in enumerate(unique):
         template.descriptor = _describe(template.title, template.effect, index)
@@ -261,7 +288,13 @@ def add_titles(
                 f"付ける先の版 ({root.get('version', '')}) より新しいです。",
                 hint="付ける先を、テンプレートと同じ FCP から書き出し直してください。",
             )
+        _check_extra_resources(template, number)
         default = parse_time(template.title.get("duration", "0s"))
+        if request.duration is None and default <= 0:
+            raise FcpAssistError(
+                f"{number} 件目: このテンプレートには長さが書かれていません。",
+                hint="duration を指定してください。",
+            )
         duration = request.duration if request.duration is not None else default
         if not MIN_DURATION <= duration <= MAX_DURATION:
             raise FcpAssistError(
@@ -292,7 +325,7 @@ def add_titles(
         local = parse_time(parent.get("start", "0s")) + (absolute - clip_offset)
         lane = _free_lane(parent, occupied, local, local + duration, template.title.get("lane"))
         effect_id = _ensure_effect(root, template.effect, taken)
-        title = _clone(template.title, request, effect_id, lane, local, duration, grid, taken)
+        title = _clone(template, request, effect_id, lane, local, duration, grid, taken, root)
         _insert_connected(parent, title)
         occupied.setdefault(id(parent), []).append((local, local + duration, lane))
         placed.append(
@@ -380,8 +413,34 @@ def _unique_id(prefix: str, taken: set[str | None]) -> str:
     return new_id
 
 
+def _extra_references(template: Template) -> list[ET.Element]:
+    """タイトルの中 (フィルターなど) から、元の resources のものを参照している要素。
+
+    タイトル自身の ref と、text-style の ref (文字スタイルの定義への参照) は含めない。
+    """
+    found = []
+    for element in template.title.iter():
+        if element is template.title:
+            continue
+        if element.get("ref") in template.resources:
+            found.append(element)
+    return found
+
+
+def _check_extra_resources(template: Template, number: int) -> None:
+    """effect 以外 (素材・形式など) を参照するテンプレートは、複製できないので断る。"""
+    for element in _extra_references(template):
+        resource = template.resources[element.get("ref", "")]
+        if resource.tag != "effect":
+            raise FcpAssistError(
+                f"{number} 件目: このテンプレートは、{resource.tag} (素材・形式など) を参照する"
+                f"もの (<{element.tag}>) を含むため、未対応です。",
+                hint="ほかのテンプレートを選んでください。",
+            )
+
+
 def _clone(
-    template: ET.Element,
+    source: Template,
     request: TitleRequest,
     effect_id: str,
     lane: int,
@@ -389,9 +448,23 @@ def _clone(
     duration: Fraction,
     grid: int,
     taken: set[str | None],
+    root: ET.Element,
 ) -> ET.Element:
+    template = source.title
     title = copy.deepcopy(template)
     title.set("ref", effect_id)
+    # タイトルの中のフィルターなどが参照する effect も、出力の resources に移して、参照を付け替える
+    # (元の id のままだと、出力に定義が無いか、同じ id の別のものを指してしまう)
+    for original, copied in zip(
+        [title, *(e for e in title.iter() if e is not title)],
+        [template, *(e for e in template.iter() if e is not template)],
+        strict=True,
+    ):
+        if original is title:
+            continue
+        resource = source.resources.get(copied.get("ref", ""))
+        if resource is not None and resource.tag == "effect":
+            original.set("ref", _ensure_effect(root, resource, taken))
     title.set("lane", str(lane))
     title.set("offset", format_time_on_grid(local, grid))
     title.set("duration", format_time_on_grid(duration, grid))

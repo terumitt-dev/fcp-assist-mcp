@@ -49,7 +49,7 @@ def _run_texts(title: ET.Element) -> list[str]:
     return ["".join(r.itertext()) for r in title.find("text")]  # type: ignore[union-attr]
 
 
-# --- 絵文字の分け方 -----------------------------------------------------------------------------
+# --- 絵文字の分け方 --------------------
 
 
 @pytest.mark.parametrize(
@@ -71,7 +71,7 @@ def test_split_trailing_emoji(text, expected):
     assert split_trailing_emoji(text) == expected
 
 
-# --- テンプレートの一覧 ---------------------------------------------------------------------------
+# --- テンプレートの一覧 --------------------
 
 
 def test_templates_are_listed_with_their_look_and_duplicates_are_merged(projects_dir):
@@ -106,7 +106,7 @@ def test_file_without_titles_gives_an_actionable_error(projects_dir):
         )
 
 
-# --- 付ける ---------------------------------------------------------------------------------------
+# --- 付ける --------------------
 
 
 def test_clone_replaces_text_and_time_but_keeps_the_look(projects_dir, dtd_validator):
@@ -208,7 +208,7 @@ def test_special_characters_are_escaped_not_injected(projects_dir, dtd_validator
     dtd_validator(out, "1.15")
 
 
-# --- 時間・長さ・lane -----------------------------------------------------------------------------
+# --- 時間・長さ・lane --------------------
 
 
 def test_duration_can_be_overridden_and_is_cut_at_the_end_of_the_clip(projects_dir):
@@ -300,7 +300,7 @@ def test_title_works_on_a_rough_cut_output(projects_dir, dtd_validator):
     dtd_validator(projects_dir / result["output"], "1.15")
 
 
-# --- 拒否するもの --------------------------------------------------------------------------------
+# --- 拒否するもの --------------------
 
 
 def test_newer_template_version_than_the_target_is_refused(projects_dir):
@@ -383,7 +383,7 @@ def test_template_outside_the_allowed_folder_is_refused(projects_dir, tmp_path):
         service.list_title_templates_file(["../outside.fcpxml"])
 
 
-# --- MCP ツール ---------------------------------------------------------------------------------
+# --- MCP ツール --------------------
 
 
 def test_tools_are_registered_with_safe_annotations():
@@ -407,3 +407,219 @@ def test_tools_end_to_end(projects_dir):
     )
     assert result["added"] == 1
     assert str(projects_dir) not in str(result)
+
+
+# --- レビュー指摘への対応 --------------------
+
+
+def _first_title_block(text: str) -> str:
+    start = text.index('<title ref="r3" lane="1" offset="39000/3000s"')
+    return text[start : text.index("</title>", start) + len("</title>")]
+
+
+def _add_variant(projects_dir: Path, name: str, modify) -> str:
+    """1 つ目のタイトルを複製・変更したものを、同じクリップに足したテンプレート元を作る。"""
+    text = (projects_dir / "sample_titles.fcpxml").read_text()
+    block = _first_title_block(text)
+    variant = block.replace('offset="39000/3000s"', 'offset="45000/3000s"')
+    for old, new in (("ts1", "ts21"), ("ts2", "ts22")):  # id は付け替わるので、別の id にしておく
+        variant = variant.replace(f'"{old}"', f'"{new}"')
+    variant = modify(variant)
+    assert variant != block.replace('offset="39000/3000s"', 'offset="45000/3000s"'), (
+        "変更が適用されていない"
+    )
+    out = f"{name}.fcpxml"
+    (projects_dir / out).write_text(text.replace("</asset-clip>", variant + "\n</asset-clip>", 1))
+    return out
+
+
+@pytest.mark.parametrize(
+    ("name", "modify"),
+    [
+        ("bold", lambda v: v.replace('bold="1"', 'bold="0"')),  # 太字だけ違う (指摘の再現)
+        (
+            "stroke",
+            lambda v: v.replace('bold="1"', 'bold="1" strokeColor="1 1 1 1" strokeWidth="4"'),
+        ),
+        (
+            "keyframe",
+            lambda v: v.replace('<keyframe time="1s" value="1"', '<keyframe time="2s" value="1"'),
+        ),
+        ("position", lambda v: v.replace('value="-100 200"', 'value="-100 201"')),
+        (
+            "extra_param",
+            lambda v: v.replace("<text>", '<param name="Rotation" key="9/9" value="45"/><text>', 1),
+        ),
+        ("face", lambda v: v.replace('alignment="center"', 'fontFace="Bold" alignment="center"')),
+        ("size", lambda v: v.replace('fontSize="120"', 'fontSize="121"')),
+        ("one_run", lambda v: v.replace('<text-style ref="ts22">👍</text-style>', "")),
+    ],
+)
+def test_titles_that_differ_in_look_are_kept_as_separate_templates(projects_dir, name, modify):
+    source = _add_variant(projects_dir, name, modify)
+    assert service.list_title_templates_file([source])["count"] == 3  # 2 つ + この違い
+
+
+@pytest.mark.parametrize(
+    ("name", "modify"),
+    [
+        ("text", lambda v: v.replace(">Sample<", ">Different words<").replace("👍", "🔥")),
+        ("duration", lambda v: v.replace('duration="6000/3000s"', 'duration="3000/3000s"')),
+        ("lane", lambda v: v.replace('lane="1"', 'lane="3"', 1)),
+        (
+            "name",
+            lambda v: v.replace('name="Sample - Basic Title"', 'name="Other name - Basic Title"'),
+        ),
+    ],
+)
+def test_titles_that_differ_only_in_text_length_or_place_are_one_template(
+    projects_dir, name, modify
+):
+    source = _add_variant(projects_dir, name, modify)
+    assert service.list_title_templates_file([source])["count"] == 2
+
+
+def _with_filter(projects_dir: Path) -> str:
+    """1 つ目のタイトルに、別の effect (r99) を参照するフィルターを付けたテンプレート元。"""
+    text = (projects_dir / "sample_titles.fcpxml").read_text()
+    text = text.replace(
+        '<effect id="r4"',
+        '<effect id="r99" name="Blur" uid=".../Filters.localized/Blur.moti"/>\n<effect id="r4"',
+        1,
+    )
+    text = text.replace("</title>", '<filter-video ref="r99" name="Blur"/>\n</title>', 1)
+    (projects_dir / "with_filter.fcpxml").write_text(text)
+    return "with_filter.fcpxml"
+
+
+def _effects(root: ET.Element) -> dict[str, str]:
+    return {e.get("id"): e.get("name") for e in root.find("resources").findall("effect")}  # type: ignore[union-attr]
+
+
+def test_effect_used_inside_the_title_is_copied_and_the_reference_is_remapped(
+    projects_dir, dtd_validator
+):
+    source = _with_filter(projects_dir)
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    result = service.add_titles_file(target, [{"time": "3", "text": "x"}], [source])
+    out = projects_dir / result["output"]
+    root = _root(out)
+    effects = _effects(root)
+    refs = [f.get("ref") for f in root.iter("filter-video")]
+    assert len(refs) == 1
+    assert effects[refs[0]] == "Blur"  # フィルターの参照先が、出力に存在して、Blur である
+    dtd_validator(out, "1.15")
+
+
+def test_remapped_reference_never_points_to_a_clashing_resource(projects_dir, dtd_validator):
+    source = _with_filter(projects_dir)
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    text = (
+        (projects_dir / target)
+        .read_text()
+        .replace(
+            '<asset id="r2"',
+            '<effect id="r99" name="Other" uid=".../Other.moti"/>\n<asset id="r2"',
+            1,
+        )
+    )
+    (projects_dir / "clash.fcpxml").write_text(text)
+    result = service.add_titles_file("clash.fcpxml", [{"time": "3", "text": "x"}], [source])
+    root = _root(projects_dir / result["output"])
+    effects = _effects(root)
+    (ref,) = [f.get("ref") for f in root.iter("filter-video")]
+    assert effects[ref] == "Blur"  # 付ける先にあった別のもの (Other) を指していない
+    assert effects["r99"] == "Other"  # 付ける先の元のものは、そのまま
+    ids = _all_ids(root)
+    assert len(ids) == len(set(ids))
+    dtd_validator(projects_dir / result["output"], "1.15")
+
+
+def test_effect_already_in_the_target_is_reused_by_uid_even_with_another_id(projects_dir):
+    source = _with_filter(projects_dir)
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    text = (
+        (projects_dir / target)
+        .read_text()
+        .replace(
+            '<asset id="r2"',
+            '<effect id="r7" name="Blur" uid=".../Filters.localized/Blur.moti"/>\n<asset id="r2"',
+            1,
+        )
+    )
+    (projects_dir / "has_blur.fcpxml").write_text(text)
+    result = service.add_titles_file("has_blur.fcpxml", [{"time": "3", "text": "x"}], [source])
+    root = _root(projects_dir / result["output"])
+    assert [f.get("ref") for f in root.iter("filter-video")] == ["r7"]
+    assert sorted(_effects(root).values()).count("Blur") == 1  # 重複してコピーしない
+
+
+def test_the_same_template_twice_copies_the_filter_effect_once(projects_dir):
+    source = _with_filter(projects_dir)
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    result = service.add_titles_file(
+        target, [{"time": "1", "text": "a"}, {"time": "6", "text": "b"}], [source]
+    )
+    root = _root(projects_dir / result["output"])
+    assert sorted(_effects(root).values()).count("Blur") == 1
+    assert len([f for f in root.iter("filter-video")]) == 2
+
+
+def test_reference_to_an_asset_or_format_inside_the_title_is_refused(projects_dir):
+    text = (projects_dir / "sample_titles.fcpxml").read_text()
+    text = text.replace(
+        "</title>",
+        '<asset-clip ref="r2" lane="1" offset="0s" duration="1s" name="inner"/>\n</title>',
+        1,
+    )
+    (projects_dir / "with_asset.fcpxml").write_text(text)
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    names = sorted(p.name for p in projects_dir.iterdir())
+    with pytest.raises(FcpAssistError, match="asset"):
+        service.add_titles_file(target, [{"time": "3", "text": "x"}], ["with_asset.fcpxml"])
+    assert sorted(p.name for p in projects_dir.iterdir()) == names  # 何も書かれていない
+
+
+def test_template_without_a_duration_needs_one_to_be_given(projects_dir):
+    text = (projects_dir / "sample_titles.fcpxml").read_text()
+    block = _first_title_block(text)
+    (projects_dir / "no_duration.fcpxml").write_text(
+        text.replace(block, block.replace(' duration="6000/3000s"', "", 1))
+    )
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    with pytest.raises(FcpAssistError, match="duration を指定"):
+        service.add_titles_file(target, [{"time": "3", "text": "x"}], ["no_duration.fcpxml"])
+    result = service.add_titles_file(
+        target, [{"time": "3", "text": "x", "duration": "2"}], ["no_duration.fcpxml"]
+    )
+    assert result["added"] == 1
+
+
+def test_listing_reports_when_it_is_cut_short(projects_dir, monkeypatch):
+    monkeypatch.setattr(service, "MAX_TEMPLATES_LISTED", 1)
+    result = service.list_title_templates_file(TEMPLATES)
+    assert result["count"] == 2 and len(result["templates"]) == 1 and result["truncated"] is True
+    monkeypatch.setattr(service, "MAX_TEMPLATES_LISTED", 100)
+    assert service.list_title_templates_file(TEMPLATES)["truncated"] is False
+    # 一覧に出ない index も、指定すれば使える
+    monkeypatch.setattr(service, "MAX_TEMPLATES_LISTED", 1)
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    assert (
+        service.add_titles_file(target, [{"time": "3", "text": "x", "template": 1}], TEMPLATES)[
+            "added"
+        ]
+        == 1
+    )
+
+
+def test_clone_name_has_no_dangling_separator_when_the_template_name_has_no_effect_part(
+    projects_dir,
+):
+    text = (projects_dir / "sample_titles.fcpxml").read_text()
+    (projects_dir / "plain_name.fcpxml").write_text(text.replace("Sample - Basic Title", "Sample"))
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    result = service.add_titles_file(
+        target, [{"time": "3", "text": "ナイス"}], ["plain_name.fcpxml"]
+    )
+    [title] = _titles(projects_dir / result["output"])
+    assert title.get("name") == "ナイス"

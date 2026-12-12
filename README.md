@@ -63,7 +63,7 @@ Final Cut Pro (FCP) の編集を、Claude や ChatGPT から MCP 経由で支援
 | `cut_by_candidates` | 指定した範囲 (見せ場の候補) だけを時間順につないだ粗編集のプロジェクトを作り、新しい FCPXML (`<元の名前>.roughcut.fcpxml`) として保存する。各範囲の前後に余白 (既定 1 秒) を足し、重なる範囲はまとめる |
 | `build_profile` | 過去の完成版の FCPXML から、編集のくせ (カットの長さ、見せ場のマーカーの前後に残す長さ、1 分あたりのカット数など) を集計し、ジャンルごとのプロファイル (`profile.json`) として保存する |
 | `apply_profile` | プロファイルの値で各クリップを短くした粗編集を作り、新しい FCPXML (`<元の名前>.profiled.fcpxml`) として保存する |
-| `fcp_list_title_templates` | 過去の FCPXML のタイトルを、テンプレート (種類・フォント・色・位置・長さ・動きの有無) の一覧で返す。変更はしない |
+| `fcp_list_title_templates` | 過去の FCPXML のタイトルを、テンプレート (種類・フォント・色・位置・長さ・動きの有無) の一覧で返す。見た目と動きが完全に同じもの (文字・長さ・場所だけが違うもの) だけを 1 つにまとめる。変更はしない |
 | `fcp_add_titles` | 過去のタイトルを複製し、**文字と時間だけ**差し替えたテロップを付けて、新しい FCPXML (`<元の名前>.titled.fcpxml`) として保存する。見た目は、テンプレートのまま引き継ぐ。付ける先と同じ版 (または新しい版) の FCPXML から取ったテンプレートだけ使える |
 
 `analyze_audio_peaks` や `analyze_motion` の結果の `start` / `end` は、そのまま `extract_frames` の範囲に使えます。

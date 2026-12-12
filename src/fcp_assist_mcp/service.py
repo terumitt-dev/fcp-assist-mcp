@@ -829,6 +829,8 @@ def list_title_templates_file(template_sources: list[str]) -> dict[str, Any]:
     listed = titles.list_descriptors(templates)[:MAX_TEMPLATES_LISTED]
     return {
         "count": len(templates),
+        "truncated": len(templates)
+        > MAX_TEMPLATES_LISTED,  # true のとき、一覧に出ない index もある
         "templates": listed,
         "note": (
             "index を fcp_add_titles の template に指定します。sample_text は、そのタイトルに"
