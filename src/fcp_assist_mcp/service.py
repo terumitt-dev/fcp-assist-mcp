@@ -17,7 +17,9 @@ from .errors import FcpAssistError
 from .fcpxml import cuts, document, markers, reader, slowmo, titles
 from .fcpxml import profile as profiles
 from .fcpxml.timecode import parse_user_time
+from .platform import mac
 from .security import (
+    BUNDLE_SUFFIX,
     allowed_root,
     media_roots,
     rel_to_root,
@@ -794,6 +796,42 @@ def apply_profile_file(
             "plan は各クリップの扱い (around_markers: マーカーの前後だけ残す、"
             "shortened: 先頭から短くした、kept: そのまま、removed: 外した) です。"
             "FCP で取り込む前に、バックアップを取ってください。"
+        ),
+    }
+
+
+_PUSHABLE_SUFFIXES = (".fcpxml", BUNDLE_SUFFIX)
+
+
+def push_to_fcp_file(path: str) -> dict[str, Any]:
+    """FCPXML を、起動中の FCP に取り込ませる (Mac 専用)。ファイルは変更しない。
+
+    渡す前に FCPXML として読めるかを確かめ、壊れたファイルや別の種類のファイルは FCP に渡さない。
+    FCP にファイルを渡した時点で戻るので、取り込みが終わったかどうかは分からない。
+    """
+    root_dir = allowed_root()
+    file_path, source = resolve_fcpxml_file(path, root_dir)
+    if source.suffix.lower() not in _PUSHABLE_SUFFIXES:
+        raise FcpAssistError(
+            "FCPXML のファイルではありません。",
+            hint=f".fcpxml ファイル、または {BUNDLE_SUFFIX} パッケージを指定してください。",
+        )
+    doc = document.load(file_path)
+    projects = [item["name"] for item in reader.read_timeline(doc.root, doc.version)["projects"]]
+    if not projects:
+        raise FcpAssistError(
+            "取り込めるプロジェクトがありません。",
+            hint="プロジェクトを含む FCPXML を指定してください。",
+        )
+    mac.open_in_fcp(source)
+    return {
+        "file": rel_to_root(source, root_dir),
+        "status": "sent",
+        "projects": projects,
+        "note": (
+            "FCP にファイルを渡しました。取り込みの確認や、"
+            "同じ名前の項目があるときの選び方は、FCP の画面で行ってください。"
+            "取り込みが終わったかどうかは、このツールでは確かめられません。"
         ),
     }
 
