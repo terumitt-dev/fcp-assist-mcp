@@ -73,6 +73,20 @@ def test_stats_count_clips_gaps_markers_and_roles(projects_dir):
     assert stats.roles == {"dialogue": 2}
 
 
+def test_markers_of_a_retimed_clip_are_not_counted_as_margins(projects_dir):
+    """速度を変えたクリップのマーカーは、素材の時間なので余白を等速として集計しない。"""
+    text = (projects_dir / "sample_retime.fcpxml").read_text()
+    # 半速のクリップ (素材 10 秒をタイムライン 20 秒) の、素材 5 秒目にマーカー
+    tail = "</timeMap>"
+    assert text.count(tail) == 1
+    text = text.replace(tail, tail + '<marker start="5s" duration="1/24s" value="hit"/>', 1)
+    (projects_dir / "retime_marker.fcpxml").write_text(text)
+    stats = profiles.collect_stats(_root(projects_dir / "retime_marker.fcpxml"))
+    assert stats.cut_lengths == [Fraction(20)]
+    assert stats.markers == 0
+    assert stats.margins_before == [] and stats.margins_after == []
+
+
 def test_sub_roles_are_counted_under_the_main_role(projects_dir):
     text = (projects_dir / "sample_basic.fcpxml").read_text()
     text = text.replace('audioRole="dialogue"', 'audioRole="dialogue.dialogue-1"', 1)

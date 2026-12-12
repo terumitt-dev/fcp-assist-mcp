@@ -76,6 +76,11 @@ def collect_stats(root: ET.Element, project_name: str | None = None) -> ProjectS
             # "dialogue.dialogue-1" のようなサブロールは、メインのロール名にまとめる
             main = role.split(".", 1)[0][:MAX_GENRE_LENGTH]
             stats.roles[main] = stats.roles.get(main, 0) + 1
+        stats.connected += sum(1 for c in item if is_connected(c))
+        if has_time_remap(item):
+            # 速度を変えたクリップは、マーカーの位置 (素材の時間) をタイムラインの時間に
+            # 換算できないので、マーカーの数と前後の余白は集計しない (等速として数えると誤る)
+            continue
         points = sorted(
             parse_time(m.get("start", "0s"))
             for m in item
@@ -86,7 +91,6 @@ def collect_stats(root: ET.Element, project_name: str | None = None) -> ProjectS
         if points:
             stats.margins_before.append(points[0] - start)
             stats.margins_after.append(start + duration - points[-1])
-        stats.connected += sum(1 for c in item if is_connected(c))
     return stats
 
 
