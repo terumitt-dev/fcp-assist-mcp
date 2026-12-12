@@ -105,7 +105,7 @@ def test_app_without_pyside_explains_how_to_install(monkeypatch, capsys):
     real_import = builtins.__import__
 
     def fake(name, *args, **kwargs):
-        if name.startswith("PySide6") or name == "scissaihands.app.window":
+        if name.startswith("PySide6") or name.endswith("app.window"):  # 相対 import の名前も含む
             raise ImportError("no PySide6")
         return real_import(name, *args, **kwargs)
 
