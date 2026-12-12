@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import os
 import tempfile
+import threading
 from pathlib import Path
 
 from .errors import FcpAssistError
@@ -24,6 +25,7 @@ BUNDLE_INNER = "Info.fcpxml"
 # 1 つずつここに登録する。フォルダごとは許可しない (同じ場所の他のファイルは読めない)。
 # 書き込みは常に許可フォルダ (FCP_PROJECTS_DIR) の中だけ。
 _GRANTED: set[Path] = set()
+_GRANTED_LOCK = threading.Lock()  # 画面 (登録) と、別スレッドの解析 (参照) が同時に触る
 
 
 def grant_file(path_text: str) -> Path:
@@ -41,17 +43,26 @@ def grant_file(path_text: str) -> Path:
         raise FcpAssistError(
             "フォルダは選べません。", hint=f"ファイル、または {BUNDLE_SUFFIX} を選んでください。"
         )
-    _GRANTED.add(resolved)
+    with _GRANTED_LOCK:
+        _GRANTED.add(resolved)
     return resolved
 
 
 def revoke_all_grants() -> None:
-    _GRANTED.clear()
+    with _GRANTED_LOCK:
+        _GRANTED.clear()
+
+
+def _granted_snapshot() -> tuple[Path, ...]:
+    with _GRANTED_LOCK:
+        return tuple(_GRANTED)
 
 
 def _granted(resolved: Path) -> bool:
     """resolved が、選ばれたファイルそのもの (パッケージなら、その中) か。"""
-    return any(resolved == g or (g.is_dir() and resolved.is_relative_to(g)) for g in _GRANTED)
+    return any(
+        resolved == g or (g.is_dir() and resolved.is_relative_to(g)) for g in _granted_snapshot()
+    )
 
 
 def allowed_root() -> Path:
@@ -284,7 +295,7 @@ def resolve_media_file(path_text: str, roots: list[Path]) -> tuple[Path, str]:
             if (resolved == root or resolved.is_relative_to(root)) and resolved.exists():
                 _check_media_file(resolved)
                 return resolved, f"{root.name}/{resolved.relative_to(root)}"
-        if resolved in _GRANTED and resolved.exists():
+        if resolved in _granted_snapshot() and resolved.exists():
             _check_media_file(resolved)
             return resolved, resolved.name
     raise _media_outside_error()

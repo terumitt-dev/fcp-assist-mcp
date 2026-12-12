@@ -152,3 +152,44 @@ def test_nothing_is_created_when_nothing_is_chosen(tmp_path, no_env, monkeypatch
 
 def test_unusable_saved_folder_falls_back_to_asking(no_env):
     assert logic.resolve_workspace("/") is None
+
+
+# --- シンボリックリンク ---------------------------------------------------------------------
+
+
+def test_symlink_is_judged_by_its_target_not_its_name(tmp_path):
+    (tmp_path / "real.txt").write_text("x")
+    (tmp_path / "real.mov").write_bytes(b"x")
+    fake_video = tmp_path / "fake.mov"
+    fake_video.symlink_to(tmp_path / "real.txt")
+    real_video = tmp_path / "alias.txt"
+    real_video.symlink_to(tmp_path / "real.mov")
+    assert logic.classify(fake_video).kind == logic.KIND_UNSUPPORTED  # 名前が .mov でも中身は txt
+    assert logic.classify(real_video).kind == logic.KIND_VIDEO
+    assert logic.classify(real_video).path == real_video  # 表示は、ドロップされた名前のまま
+
+
+def test_symlink_named_as_a_package_to_a_plain_folder_is_refused(tmp_path):
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    link = tmp_path / "x.fcpxmld"
+    link.symlink_to(folder)
+    assert logic.classify(link).kind == logic.KIND_UNSUPPORTED
+
+
+def test_broken_symlink_is_reported(tmp_path):
+    link = tmp_path / "gone.mov"
+    link.symlink_to(tmp_path / "nowhere.mov")
+    item = logic.classify(link)
+    assert item.kind == logic.KIND_UNSUPPORTED and item.reason
+
+
+def test_a_symlink_to_a_package_is_accepted_and_the_target_is_granted(tmp_path, projects_dir):
+    bundle = tmp_path / "p.fcpxmld"
+    bundle.mkdir()
+    shutil.copy(FIXTURES / "sample_basic.fcpxml", bundle / "Info.fcpxml")
+    link = tmp_path / "alias"  # 名前は何でも、指している実体で判定する
+    link.symlink_to(bundle)
+    assert logic.classify(link).kind == logic.KIND_FCPXML
+    assert logic.accept([link], logic.PAST)[0].accepted
+    assert security.resolve_inside(str(bundle), projects_dir)  # 許可は実体に付く

@@ -83,19 +83,28 @@ def resolve_workspace(saved: str | None) -> Path | None:
 
 
 def classify(path: Path) -> Dropped:
-    """ドロップされたものが、FCPXML か動画か、受け付けないものかを判定する。"""
+    """ドロップされたものが、FCPXML か動画か、受け付けないものかを判定する。
+
+    シンボリックリンクは、リンクの名前ではなく、指している実体で判定する
+    (許可を付けるのも実体なので、判定と許可を食い違わせない)。
+    """
+    shown = path  # 画面に出すのは、ドロップされた名前のまま
+    try:
+        path = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return Dropped(shown, KIND_UNSUPPORTED, "ファイルが見つかりません。")
     suffix = path.suffix.lower()
     if path.is_dir():
         if suffix == security.BUNDLE_SUFFIX:
-            return Dropped(path, KIND_FCPXML)
+            return Dropped(shown, KIND_FCPXML)
         return Dropped(
-            path, KIND_UNSUPPORTED, "フォルダは受け付けません。ファイルを選んでください。"
+            shown, KIND_UNSUPPORTED, "フォルダは受け付けません。ファイルを選んでください。"
         )
     if suffix == ".fcpxml":
-        return Dropped(path, KIND_FCPXML)
+        return Dropped(shown, KIND_FCPXML)
     if suffix in security.ALLOWED_MEDIA_SUFFIXES:
-        return Dropped(path, KIND_VIDEO)
-    return Dropped(path, KIND_UNSUPPORTED, f"対応していない形式です ({suffix or '拡張子なし'})。")
+        return Dropped(shown, KIND_VIDEO)
+    return Dropped(shown, KIND_UNSUPPORTED, f"対応していない形式です ({suffix or '拡張子なし'})。")
 
 
 def accept(paths: list[Path], role: str) -> list[Dropped]:
