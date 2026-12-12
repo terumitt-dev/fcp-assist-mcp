@@ -11,7 +11,7 @@ dependencies = [
 ]
 
 [project.scripts]
-scissaihands = "scissaihands.server:main"
+scissaihands = "scissaihands.cli:main"
 
 [dependency-groups]
 dev = [
