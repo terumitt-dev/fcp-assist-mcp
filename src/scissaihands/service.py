@@ -713,7 +713,7 @@ def build_profile_file(
     base_genres: dict[str, Any] = {}
     if base_profile is not None:
         base = load_profile_file(base_profile, root_dir)
-        if base.get("tool") != profiles.TOOL_NAME or base.get("schema_version") != (
+        if base.get("tool") not in profiles.ACCEPTED_TOOL_NAMES or base.get("schema_version") != (
             profiles.SCHEMA_VERSION
         ):
             raise FcpAssistError(

@@ -32,6 +32,8 @@ from .timeline import SequenceInfo, has_time_remap, is_connected, item_duration,
 
 SCHEMA_VERSION = 1
 TOOL_NAME = "scissaihands"
+# 名前を変える前 (fcp-assist-mcp) に保存したプロファイルも読めるようにする (内容は同じ)
+ACCEPTED_TOOL_NAMES = (TOOL_NAME, "fcp-assist-mcp")
 MAX_GENRE_LENGTH = 64
 # 集計に使うマーカー (見せ場の印)。範囲を持つキーワードや評価は使わない。
 _POINT_MARKER_TAGS = frozenset({"marker", "chapter-marker"})
@@ -236,7 +238,7 @@ def _fraction(seconds: float) -> Fraction:
 
 def read_rules(profile: Any, genre: str) -> GenreRules:
     """プロファイルの JSON (dict) を検査し、当てはめに使う値を取り出す。"""
-    if not isinstance(profile, dict) or profile.get("tool") != TOOL_NAME:
+    if not isinstance(profile, dict) or profile.get("tool") not in ACCEPTED_TOOL_NAMES:
         raise FcpAssistError(
             "このツールで作ったプロファイルではありません。",
             hint="build_profile で作った JSON を指定してください。",

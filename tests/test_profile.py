@@ -458,3 +458,23 @@ def test_retimed_clip_with_split_audio_does_not_stick_out_before_the_start(proje
     result = service.apply_profile_file("retime_split.fcpxml", name, "softball")
     [out] = _spine(projects_dir / result["output"])
     assert _t(out, "audioStart") == 1 and _t(out, "audioDuration") == 1
+
+
+def _rename_tool(projects_dir, src, dst, old):
+    data = json.loads((projects_dir / src).read_text(encoding="utf-8"))
+    data["tool"] = old
+    (projects_dir / dst).write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_profile_saved_under_the_old_name_still_works(projects_dir):
+    """名前を変える前 (fcp-assist-mcp) に保存したプロファイルも、読める。"""
+    service.build_profile_file(["sample_basic.fcpxml"], "softball", name="new")
+    _rename_tool(projects_dir, "new.json", "old.json", "fcp-assist-mcp")
+    applied = service.apply_profile_file("sample_basic.fcpxml", "old.json", "softball")
+    assert applied["output"]
+    merged = service.build_profile_file(
+        ["sample_30p.fcpxml"], "baseball", base_profile="old.json", name="merged"
+    )
+    assert merged["genres"] == ["baseball", "softball"]
+    saved = json.loads((projects_dir / merged["output"]).read_text(encoding="utf-8"))
+    assert saved["tool"] == "scissaihands"  # 新しく書くときは新しい名前
