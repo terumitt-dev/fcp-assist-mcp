@@ -47,6 +47,7 @@ Final Cut Pro (FCP) の編集を、Claude や ChatGPT から MCP 経由で支援
 - `FCP_MEDIA_DIRS` (動画を分析するとき): 動画を**読み取りだけ**してよいフォルダ。複数あるときは `:` で区切ります。
   動画は `FCP_PROJECTS_DIR` の中に置いてもかまいません。
 - `FCP_FFMPEG` (任意): ffmpeg のフルパス。
+- `FCP_SPEECH_BIN` (任意): 声を文字にする補助コマンドのフルパス。`tools/stt/build.sh` で作ります (macOS 26 以降、Apple の音声認識。声は Mac の外へ出しません)。
 - Claude などのアプリから起動すると、`PATH` に Homebrew が入っておらず、`uv` や `ffmpeg` が見つからないことがあります。
   そのときは、`command` に `uv` のフルパス (`which uv` で調べられます) を書いてください。ffmpeg は、よくある場所を自動で探します。
 
@@ -65,6 +66,7 @@ Final Cut Pro (FCP) の編集を、Claude や ChatGPT から MCP 経由で支援
 | `apply_profile` | プロファイルの値で各クリップを短くした粗編集を作り、新しい FCPXML (`<元の名前>.profiled.fcpxml`) として保存する |
 | `fcp_list_title_templates` | 過去の FCPXML のタイトルを、テンプレート (種類・フォント・色・位置・長さ・動きの有無) の一覧で返す。見た目と動きが完全に同じもの (文字・長さ・場所だけが違うもの) だけを 1 つにまとめる。変更はしない |
 | `fcp_add_titles` | 過去のタイトルを複製し、**文字と時間だけ**差し替えたテロップを付けて、新しい FCPXML (`<元の名前>.titled.fcpxml`) として保存する。見た目は、テンプレートのまま引き継ぐ。付ける先と同じ版 (または新しい版) の FCPXML から取ったテンプレートだけ使える |
+| `understand_video` | 動画を一通り調べて「理解メモ」にまとめる。音のピーク・動きの大きい区間・場面の変わり目・声の文字・撮影日時。`FCP_PROJECTS_DIR` の直下に新しい `<動画名>.notes.json` として保存する (既存は上書きしない)。AI に渡るのは文字と数値だけで、動画や音声は渡らない。声の文字起こしは補助コマンドが無ければ「使えない」と書いて、ほかを続ける |
 | `push_to_fcp` | FCPXML (`.fcpxml` / `.fcpxmld`) を、起動中の FCP に取り込ませる (Mac 専用)。FCP が起動していなければ起動する。ファイルは変更しない。**既定では公開しない** (`--enable-push` か、環境変数 `FCP_ENABLE_PUSH=1` で有効) |
 
 `analyze_audio_peaks` や `analyze_motion` の結果の `start` / `end` は、そのまま `extract_frames` の範囲に使えます。

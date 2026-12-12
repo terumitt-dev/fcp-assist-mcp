@@ -402,6 +402,50 @@ def apply_profile(
 
 
 @server.tool(
+    name="understand_video",
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
+    ),
+)
+def understand_video(
+    path: Annotated[str, Field(max_length=1024, description="動画ファイルのパス。")],
+    use_speech: Annotated[
+        bool, Field(description="声を文字にするか。補助コマンドが無いときは理由を書いて続ける。")
+    ] = True,
+    start_s: Annotated[
+        float | None,
+        Field(default=None, ge=0, le=86400, description="分析を始める位置 (動画の先頭からの秒)。"),
+    ] = None,
+    duration_s: Annotated[
+        float | None,
+        Field(default=None, gt=0, le=86400, description="分析する長さ (秒)。省略すると最後まで。"),
+    ] = None,
+    save: Annotated[
+        bool, Field(description="理解メモを許可フォルダに新しい .notes.json として保存するか。")
+    ] = True,
+    genre: Annotated[
+        str, Field(max_length=40, description="ジャンル別の初期設定。今は softball のみ。")
+    ] = "softball",
+) -> dict[str, Any]:
+    """動画を一通り調べて「理解メモ」にまとめる (編集プランを立てる最初の一歩)。
+
+    音のピーク、動きの大きい区間、場面の変わり目、声の文字、撮影日時を返す。動画は変更せず、
+    動画や音声そのものは返さない (文字と数値だけ)。画像で確かめたい区間は extract_frames へ。
+    """
+    try:
+        return service.understand_video_file(
+            path,
+            genre=genre,
+            use_speech=use_speech,
+            start_s=start_s,
+            duration_s=duration_s,
+            save=save,
+        )
+    except FcpAssistError as exc:
+        raise ToolError(str(exc)) from None
+
+
+@server.tool(
     name="analyze_motion",
     annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False),
 )

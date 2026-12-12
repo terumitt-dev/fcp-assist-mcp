@@ -295,3 +295,28 @@ def grab_frame(
             ) from None
         return (bytes(data), fmt) if data else None
     return None  # pragma: no cover (PNG の試行は必ず return か raise で終わる)
+
+
+METADATA_TIMEOUT_S = 60.0
+MAX_METADATA_BYTES = 256 * 1024
+
+
+def read_creation_time(media: Path) -> str | None:
+    """動画に記録されている撮影 (作成) 日時を、ISO 形式の文字列で返す。無ければ None。"""
+    cmd = _input_args(media, None, None) + ["-map_metadata", "0", "-f", "ffmetadata", "pipe:1"]
+    data = bytearray()
+    try:
+        with contextlib.closing(
+            _run_streaming(cmd, timeout_s=METADATA_TIMEOUT_S, chunk_bytes=CHUNK_BYTES)
+        ) as chunks:
+            for chunk in chunks:
+                data += chunk
+                if len(data) > MAX_METADATA_BYTES:
+                    return None
+    except (_Timeout, _Failed):
+        return None
+    for line in data.decode("utf-8", "replace").splitlines():
+        key, _, value = line.partition("=")
+        if key.strip().lower() == "creation_time" and value.strip():
+            return value.strip()[:40]
+    return None
