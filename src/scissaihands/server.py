@@ -446,6 +446,83 @@ def understand_video(
 
 
 @server.tool(
+    name="save_plan",
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
+    ),
+)
+def save_plan(
+    plan: Annotated[
+        dict[str, Any],
+        Field(
+            description=(
+                "編集プラン (JSON)。時刻はすべて動画ファイルの先頭からの秒 (理解メモと同じ)。"
+                '{"schema_version": 1, "title": "名前", "cuts": [{"start": 10, "end": 18.5, '
+                '"reason": "打球音"}], "slowmo": [{"start": 12.3, "end": 13.1, "speed": 50}], '
+                '"telops": [{"time": 12.5, "text": "ナイス！", "duration": 1.2}]}。'
+                "cuts を省くと全体を残す。slowmo と telops は、残す範囲の中に置く。"
+            )
+        ),
+    ],
+    name: Annotated[
+        str | None, Field(default=None, max_length=100, description="プランの名前 (ファイル名)。")
+    ] = None,
+) -> dict[str, Any]:
+    """編集プランを検査して、許可フォルダに新しい .plan.json として保存する。
+
+    返す description (日本語の一覧) を **利用者に見せて、承認をもらってから** build_from_plan を
+    呼ぶこと。修正の依頼があれば、直したプランを、もう一度 save_plan で保存する。
+    """
+    try:
+        return service.save_plan_file(plan, name)
+    except FcpAssistError as exc:
+        raise ToolError(str(exc)) from None
+
+
+@server.tool(
+    name="build_from_plan",
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
+    ),
+)
+def build_from_plan(
+    path: Annotated[
+        str,
+        Field(
+            max_length=1024, description="素材の動画を 1 つのクリップとして置いた FCPXML のパス。"
+        ),
+    ],
+    plan: Annotated[str, Field(max_length=1024, description="save_plan で保存したプランのパス。")],
+    template_sources: Annotated[
+        list[str] | None,
+        Field(
+            default=None,
+            max_length=20,
+            description="テロップの見た目の元の過去の FCPXML。省略すると path のタイトルを使う。",
+        ),
+    ] = None,
+    dry_run: Annotated[
+        bool, Field(description="True なら、適用できるかの確認だけで、ファイルは作らない。")
+    ] = False,
+    project: Annotated[
+        str | None,
+        Field(default=None, max_length=200, description="プロジェクト名 (複数あるとき)。"),
+    ] = None,
+) -> dict[str, Any]:
+    """承認されたプランを素材に適用して、下書きの FCPXML を新しく作る (粗編集 → スロー → テロップ)。
+
+    元のファイルは変更しない。仕上げは、人が FCP で行う。**利用者の承認の前には、dry_run で
+    確認するだけにすること。**
+    """
+    try:
+        return service.build_from_plan_file(
+            path, plan, template_sources=template_sources, project=project, dry_run=dry_run
+        )
+    except FcpAssistError as exc:
+        raise ToolError(str(exc)) from None
+
+
+@server.tool(
     name="analyze_motion",
     annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False),
 )

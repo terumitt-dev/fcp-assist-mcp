@@ -45,6 +45,27 @@ uv run scissaihands app    # 画面を開く
   選んだ場所は覚えておきます。環境変数 `FCP_PROJECTS_DIR` があれば、そちらを優先します。
   ルートやホームフォルダそのものは選べません。黙って既定のフォルダを作ることはしません。
 
+## 編集プラン
+
+AI (Claude Code / Codex) が `understand_video` の理解メモを読み、プランを作ります。プランは JSON で、
+**時刻はすべて動画ファイルの先頭からの秒**です (理解メモと同じ)。
+
+```json
+{
+  "schema_version": 1,
+  "title": "試合 下書き",
+  "cuts":   [{"start": 10, "end": 18.5, "reason": "打球音"}],
+  "slowmo": [{"start": 12.3, "end": 13.1, "speed": 50, "reason": "打球"}],
+  "telops": [{"time": 12.5, "text": "ナイス！", "duration": 1.2, "template": 1}]
+}
+```
+
+1. `save_plan` で保存すると、日本語の一覧が返る。**人が確認して、承認する** (修正があれば、直して保存し直す)。
+2. 承認したら `build_from_plan` で、下書きの FCPXML を作る。FCP で取り込んで、仕上げる。
+
+`cuts` を省くと全体を残します。`slowmo` と `telops` は、残す範囲の中に置きます (外だと、理由を添えて断ります)。
+粗編集とスローで時間が動くので、あとの位置は自動で換算します。
+
 ## コマンドで使う
 
 MCP を使わずに、コマンドからも呼べます。読み書きできるフォルダは、MCP のときと同じ環境変数
@@ -53,6 +74,7 @@ MCP を使わずに、コマンドからも呼べます。読み書きできる�
 ```sh
 scissaihands understand game.mp4   # 動画を調べて、理解メモ (JSON) を出す。game.notes.json も保存する
 scissaihands understand game.mp4 --no-speech --no-save --start 10 --duration 60
+scissaihands build 素材.fcpxml 試合.plan.json --templates 過去.fcpxml   # プランを適用して下書きを作る (--dry-run で確認だけ)
 scissaihands mcp                   # MCP サーバを起動する (オプションは mcp --help)
 ```
 
@@ -101,6 +123,8 @@ scissaihands mcp                   # MCP サーバを起動する (オプショ�
 | `fcp_list_title_templates` | 過去の FCPXML のタイトルを、テンプレート (種類・フォント・色・位置・長さ・動きの有無) の一覧で返す。見た目と動きが完全に同じもの (文字・長さ・場所だけが違うもの) だけを 1 つにまとめる。変更はしない |
 | `fcp_add_titles` | 過去のタイトルを複製し、**文字と時間だけ**差し替えたテロップを付けて、新しい FCPXML (`<元の名前>.titled.fcpxml`) として保存する。見た目は、テンプレートのまま引き継ぐ。付ける先と同じ版 (または新しい版) の FCPXML から取ったテンプレートだけ使える |
 | `understand_video` | 動画を一通り調べて「理解メモ」にまとめる。音のピーク・動きの大きい区間・場面の変わり目・声の文字・撮影日時。`FCP_PROJECTS_DIR` の直下に新しい `<動画名>.notes.json` として保存する (既存は上書きしない)。AI に渡るのは文字と数値だけで、動画や音声は渡らない。声の文字起こしは補助コマンドが無ければ「使えない」と書いて、ほかを続ける |
+| `save_plan` | 編集プラン (粗編集・スロー・テロップ) を検査して、`FCP_PROJECTS_DIR` の直下に新しい `<名前>.plan.json` として保存する。日本語の一覧 (description) を返すので、**利用者に見せて承認をもらう**。時刻はすべて動画ファイルの先頭からの秒 |
+| `build_from_plan` | 承認されたプランを、素材のプロジェクトに適用して、下書きの FCPXML を新しく作る (粗編集 → スロー → テロップの順)。粗編集やスローで時間が動いても、テロップは指定した動画の秒の場面に付く。`dry_run` で確認だけもできる。元のファイルは変更しない |
 | `push_to_fcp` | FCPXML (`.fcpxml` / `.fcpxmld`) を、起動中の FCP に取り込ませる (Mac 専用)。FCP が起動していなければ起動する。ファイルは変更しない。**既定では公開しない** (`--enable-push` か、環境変数 `FCP_ENABLE_PUSH=1` で有効) |
 
 `analyze_audio_peaks` や `analyze_motion` の結果の `start` / `end` は、そのまま `extract_frames` の範囲に使えます。
