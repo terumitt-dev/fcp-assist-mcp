@@ -150,3 +150,73 @@ def insert_marker(parent: ET.Element, marker: ET.Element) -> None:
         else:
             marker.tail = children[index - 1].tail
     parent.insert(index, marker)
+
+
+def media_time_origin(root: ET.Element, clip: ET.Element) -> Fraction:
+    """動画ファイルの先頭 (0 秒) が、クリップの素材の時間でいくつに当たるかを返す。
+
+    クリップの start は、素材 (asset) の時間で書かれている。カメラのタイムコードなどで
+    素材が 0 秒以外から始まるとき (asset の start が "3600s" など)、動画ファイルの先頭から
+    の秒 (analyze_audio_peaks などの結果) に、その値を足すと素材の時間になる。
+    """
+    asset = find_asset(root, clip)
+    if asset is None:
+        raise FcpAssistError(
+            f"クリップ「{clip.get('name', '')}」は、動画ファイルを直接使うクリップではありません。",
+            hint=(
+                "複合クリップなどは、素材の時間から換算できません。"
+                'time_basis を "timeline" にして、タイムラインの時刻で指定してください。'
+            ),
+        )
+    return parse_time(asset.get("start", "0s"))
+
+
+def find_asset(root: ET.Element, clip: ET.Element) -> ET.Element | None:
+    """クリップの ref が指す素材 (resources の asset) を返す。無ければ None。"""
+    ref = clip.get("ref")
+    resources = root.find("resources")
+    if not ref or resources is None:
+        return None
+    return next((a for a in resources.findall("asset") if a.get("id") == ref), None)
+
+
+def item_duration(root: ET.Element, item: ET.Element) -> Fraction:
+    """タイムライン上の要素 (クリップ・ギャップなど) の長さを返す。
+
+    asset-clip は duration を省略でき、そのときは参照する素材の長さが既定値になる
+    (DTD)。クリップの start から素材の終わりまでを長さとする。
+    長さが分からない要素は、0 秒として黙って扱わず、エラーにする (範囲の取りこぼしを防ぐ)。
+    """
+    text = item.get("duration")
+    if text is not None:
+        return parse_time(text)
+    if item.tag == "asset-clip":
+        asset = find_asset(root, item)
+        if asset is not None and asset.get("duration") is not None:
+            asset_start = parse_time(asset.get("start", "0s"))
+            asset_end = asset_start + parse_time(asset.get("duration", "0s"))
+            # start の省略は、ほかの処理 (位置の換算) と同じく 0 秒として読む。
+            # 素材が 0 秒以外から始まるときは、長さの解釈がずれるので、推測せずエラーにする。
+            start_text = item.get("start")
+            if start_text is not None or asset_start == 0:
+                start = parse_time(start_text or "0s")
+                if asset_end > start:
+                    return asset_end - start
+    raise FcpAssistError(
+        f"「{item.get('name', item.tag)}」({item.tag}) の長さ (duration) が分かりません。",
+        hint="FCP から書き出し直した FCPXML を使ってください。",
+    )
+
+
+def is_connected(child: ET.Element) -> bool:
+    """クリップの子要素が、接続されたもの (接続クリップ・接続したストーリーライン) か。
+
+    lane が無いか lane="0" の子要素は、親のクリップ自身の中身 (DTD: 0 は省略と同じ)。
+    """
+    lane = child.get("lane")
+    if lane is None:
+        return False
+    try:
+        return int(lane) != 0
+    except ValueError:
+        return True  # 読めない lane は、安全側 (接続されたもの) として扱う

@@ -8,7 +8,7 @@ from typing import Any
 
 from ..errors import FcpAssistError
 from .timecode import format_time, parse_time, to_seconds
-from .timeline import MARKABLE_TAGS, SequenceInfo, has_time_remap, list_sequences
+from .timeline import MARKABLE_TAGS, SequenceInfo, has_time_remap, is_connected, list_sequences
 
 _MARKER_KINDS = ("marker", "chapter-marker")
 
@@ -82,7 +82,10 @@ def _item_summary(
         summary["has_time_remap"] = True
 
     # 接続クリップ (クリップの上下に重ねたクリップ)。位置は親クリップの時間で書かれている。
+    # lane の無い (または lane="0" の) 子要素は接続クリップではなく、
+    # そのクリップ自身の中身 (clip の映像・音声など)。
     connected: list[dict[str, Any]] = []
+    contents: list[dict[str, Any]] = []
     omitted: list[str] = []
     for child in item:
         if child.tag == "spine":
@@ -98,10 +101,15 @@ def _item_summary(
                 else None
             )
             entry = _item_summary(child, seq, child_abs, depth + 1)
-            entry["lane"] = child.get("lane")
-            connected.append(entry)
+            if not is_connected(child):
+                contents.append(entry)
+            else:
+                entry["lane"] = child.get("lane")
+                connected.append(entry)
     if connected:
         summary["connected_clips"] = connected
+    if contents:
+        summary["contents"] = contents
     if omitted:
         summary["omitted"] = omitted
     return summary

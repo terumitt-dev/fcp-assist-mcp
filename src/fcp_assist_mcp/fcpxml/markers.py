@@ -10,7 +10,13 @@ from typing import Any
 
 from ..errors import FcpAssistError
 from .timecode import format_time, format_time_on_grid, parse_time, snap_to_frame
-from .timeline import MARKABLE_TAGS, has_time_remap, insert_marker, pick_sequence
+from .timeline import (
+    MARKABLE_TAGS,
+    has_time_remap,
+    insert_marker,
+    item_duration,
+    pick_sequence,
+)
 
 MAX_MARKERS_PER_CALL = 1000
 MAX_LABEL_LENGTH = 200
@@ -77,7 +83,7 @@ def add_markers(
             )
         snapped = snap_to_frame(spec.time, seq.frame_duration)
         absolute = seq.tc_start + snapped
-        item = _find_item(items, absolute)
+        item = _find_item(root, items, absolute)
         if item is None:
             raise FcpAssistError(
                 f"{number} 件目: 時刻 {format_time(spec.time)} はタイムラインの範囲外です。",
@@ -103,7 +109,7 @@ def add_markers(
         duration = spec.duration if spec.duration is not None else seq.frame_duration
         if duration <= 0:
             raise FcpAssistError(f"{number} 件目: マーカーの長さが 0 以下です。")
-        item_end = offset + parse_time(item.get("duration", "0s"))
+        item_end = offset + item_duration(root, item)
         if absolute + duration > item_end:
             raise FcpAssistError(
                 f"{number} 件目: マーカーの長さがクリップ「{item.get('name', '')}」の終わりを"
@@ -135,10 +141,12 @@ def add_markers(
     return placed
 
 
-def _find_item(items: list[ET.Element], absolute: Fraction) -> ET.Element | None:
+def _find_item(root: ET.Element, items: list[ET.Element], absolute: Fraction) -> ET.Element | None:
     for item in items:
         offset = parse_time(item.get("offset", "0s"))
-        duration = parse_time(item.get("duration", "0s"))
+        if offset > absolute:  # この要素は指定の時刻より後ろ (長さを読む必要がない)
+            continue
+        duration = item_duration(root, item)
         if offset <= absolute < offset + duration:
             return item
     return None

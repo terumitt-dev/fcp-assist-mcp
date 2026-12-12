@@ -24,7 +24,15 @@ from typing import Any
 
 from ..errors import FcpAssistError
 from .timecode import format_time, format_time_on_grid, parse_time, snap_to_frame
-from .timeline import MARKER_TAGS, SequenceInfo, has_time_remap, insert_marker, pick_sequence
+from .timeline import (
+    MARKER_TAGS,
+    SequenceInfo,
+    has_time_remap,
+    insert_marker,
+    item_duration,
+    media_time_origin,
+    pick_sequence,
+)
 
 MAX_RANGES_PER_CALL = 100
 MIN_SPEED = Fraction(1, 20)  # 5%
@@ -122,7 +130,7 @@ def apply_slowmo(
     spine = seq.spine
 
     # 1. 範囲を「タイムライン先頭からの時間」にそろえ、フレーム境界に切り下げる
-    planned = _plan(spine, seq, specs, time_basis, clip_index)
+    planned = _plan(root, spine, seq, specs, time_basis, clip_index)
 
     # 2. 重なりを拒否し、後ろの範囲から順に適用する (前の範囲の位置が、後ろの変更でずれないように)
     # 重なりは、ここでは指定どおりの長さで判定する。速度に合わせた調整で範囲が広がった結果の
@@ -158,6 +166,7 @@ def apply_slowmo(
 
 
 def _plan(
+    root: ET.Element,
     spine: ET.Element,
     seq: SequenceInfo,
     specs: list[SlowSpec],
@@ -186,15 +195,18 @@ def _plan(
                     f"{number} 件目: 速度変更されたクリップは、素材の時間からの換算ができません。"
                 )
             offset = parse_time(clip.get("offset", "0s"))
+            # 動画ファイルの先頭からの秒を、素材の時間 (開始タイムコードを含む) にする
+            origin = media_time_origin(root, clip)
+            start, end = start + origin, end + origin
             source_start = parse_time(clip.get("start", "0s"))
-            source_end = source_start + parse_time(clip.get("duration", "0s"))
+            source_end = source_start + item_duration(root, clip)
             # 対象のクリップで使われている素材の範囲に収まっていること。外だと、換算した時刻が
             # 別のクリップの上になり、指定していないクリップが変わってしまう。
             if start < source_start or end > source_end:
                 raise FcpAssistError(
                     f"{number} 件目: 指定した素材の範囲は、クリップ「{clip.get('name', '')}」で"
-                    f"使われている範囲 ({float(source_start):g}〜{float(source_end):g} 秒)"
-                    " の外です。",
+                    f"使われている範囲 ({float(source_start - origin):g}〜"
+                    f"{float(source_end - origin):g} 秒) の外です。",
                     hint="使われていない部分にはスローを付けられません。範囲を内側にしてください。",
                 )
             start = (offset - seq.tc_start) + (start - source_start)
@@ -225,7 +237,7 @@ def _apply_one(
     absolute = seq.tc_start + plan["t0"]
 
     children = list(spine)
-    clip = _find_clip(children, absolute)
+    clip = _find_clip(root, children, absolute)
     if clip is None:
         raise FcpAssistError(
             f"{number} 件目: 時刻 {format_time(plan['t0'])} はタイムラインの範囲外です。",
@@ -235,7 +247,7 @@ def _apply_one(
 
     offset = parse_time(clip.get("offset", "0s"))
     source_start = parse_time(clip.get("start", "0s"))
-    duration = parse_time(clip.get("duration", "0s"))
+    duration = item_duration(root, clip)
     asset_duration = _asset_duration(root, clip, number)
 
     # 範囲を、スローの速度 p/q に合わせて整数フレームに調整する
@@ -337,12 +349,16 @@ def _apply_one(
     return slow, delta, info
 
 
-def _find_clip(children: list[ET.Element], absolute: Fraction) -> ET.Element | None:
+def _find_clip(
+    root: ET.Element, children: list[ET.Element], absolute: Fraction
+) -> ET.Element | None:
     for item in children:
         if item.tag == "transition":
             continue
         offset = parse_time(item.get("offset", "0s"))
-        duration = parse_time(item.get("duration", "0s"))
+        if offset > absolute:
+            continue
+        duration = item_duration(root, item)
         if offset <= absolute < offset + duration:
             return item
     return None
@@ -359,6 +375,12 @@ def _check_supported(clip: ET.Element, number: int) -> None:
         raise FcpAssistError(
             f"{number} 件目: クリップ「{name}」にはすでに速度変更があります。",
             hint="速度変更のないクリップの範囲を指定してください。",
+        )
+    if clip.get("audioStart") is not None or clip.get("audioDuration") is not None:
+        raise FcpAssistError(
+            f"{number} 件目: クリップ「{name}」は、音声の範囲だけを前後にずらした編集"
+            " (J/L カット) です。分割すると音声の範囲が合わなくなるため、今は対応していません。",
+            hint="音声のずらしのないクリップの範囲を指定してください。",
         )
     connected = [c.tag for c in clip if c.tag in _CONNECTED_TAGS]
     if connected:

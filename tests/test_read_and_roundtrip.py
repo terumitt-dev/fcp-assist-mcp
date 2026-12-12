@@ -158,3 +158,27 @@ def test_index_matches_between_read_and_add_markers_with_transition(projects_dir
 
 def test_connected_fixture_is_dtd_valid(projects_dir, dtd_validator):
     dtd_validator(projects_dir / "sample_connected.fcpxml", "1.13")
+
+
+@pytest.mark.parametrize("lane", ["", ' lane="0"'])
+def test_clip_own_video_and_audio_are_not_listed_as_connected(projects_dir, lane):
+    """clip の中の映像・音声 (lane 無し・lane="0") は、接続クリップではなく、中身として出す。"""
+    text = (projects_dir / "sample_30p.fcpxml").read_text()
+    old = (
+        '<asset-clip ref="r2" offset="0s" name="clip30" start="33000/3000s" '
+        'duration="30000/3000s" format="r1" tcFormat="NDF"/>'
+    )
+    new = (
+        '<clip name="wrapped" offset="0s" start="33000/3000s" duration="30000/3000s">'
+        f'<video ref="r2"{lane} offset="33000/3000s" start="33000/3000s" duration="30000/3000s"/>'
+        '<title ref="r2" lane="1" name="caption" offset="36000/3000s" duration="3000/3000s"/>'
+        "</clip>"
+    )
+    assert old in text
+    (projects_dir / "wrapped.fcpxml").write_text(text.replace(old, new, 1))
+    [clip] = service.read_timeline_file("wrapped.fcpxml")["projects"][0]["items"]
+    [content] = clip["contents"]
+    assert (content["kind"], content["ref"]) == ("video", "r2")
+    assert content["timeline_start"]["seconds"] == 0.0  # 親のクリップと同じ位置
+    assert "lane" not in content
+    assert [c["name"] for c in clip["connected_clips"]] == ["caption"]

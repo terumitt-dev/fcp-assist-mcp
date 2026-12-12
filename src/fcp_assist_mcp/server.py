@@ -18,7 +18,8 @@ from . import service
 from .errors import FcpAssistError
 
 INSTRUCTIONS = (
-    "Final Cut Pro の FCPXML を読み、マーカーやスローを付けるローカルツール。"
+    "Final Cut Pro の FCPXML を読み、マーカーやスローを付け、"
+    "見せ場だけの粗編集を作るローカルツール。"
     "動画の音と動きを分析し、見せ場の候補の画像を取り出すこともできる。"
     "ファイルは環境変数 FCP_PROJECTS_DIR の中だけを扱い、元のファイルは変更せず、"
     "結果は別名の新しいファイルとして保存する。"
@@ -195,6 +196,86 @@ def fcp_apply_slowmo(
             time_basis=time_basis,
             clip_index=clip_index,
             frame_sampling=frame_sampling,
+        )
+    except FcpAssistError as exc:
+        raise ToolError(str(exc)) from None
+
+
+class CutRangeInput(BaseModel):
+    start: Annotated[
+        str,
+        Field(
+            max_length=40, description='残す範囲の開始。秒 ("12.5") か FCPXML 表記 ("300/24s")。'
+        ),
+    ]
+    end: Annotated[str, Field(max_length=40, description="残す範囲の終わり。")]
+
+
+@server.tool(
+    name="cut_by_candidates",
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=False,
+    ),
+)
+def cut_by_candidates(
+    path: Annotated[str, Field(max_length=1024, description="元の FCPXML のパス。")],
+    ranges: Annotated[
+        list[CutRangeInput],
+        Field(
+            min_length=1, max_length=500, description="残す範囲 (見せ場の候補)。重なってもよい。"
+        ),
+    ],
+    project: Annotated[
+        str | None,
+        Field(default=None, max_length=200, description="プロジェクト名 (複数あるとき)。"),
+    ],
+    time_basis: Annotated[
+        str,
+        Field(
+            max_length=10,
+            description='範囲の時間の基準。"timeline" はタイムライン先頭から、'
+            '"media" は素材の時間 (analyze_audio_peaks や analyze_motion の結果。'
+            "clip_index が必要)。",
+        ),
+    ] = "timeline",
+    clip_index: Annotated[
+        int | None,
+        Field(default=None, ge=0, le=100000, description="media のとき、素材のクリップの index。"),
+    ] = None,
+    pad_before_s: Annotated[
+        float, Field(ge=0, le=60, description="各範囲の前に足す余白 (秒)。既定 1。")
+    ] = 1,
+    pad_after_s: Annotated[
+        float, Field(ge=0, le=60, description="各範囲の後に足す余白 (秒)。既定 1。")
+    ] = 1,
+    name: Annotated[
+        str | None,
+        Field(
+            default=None,
+            max_length=200,
+            description="新しいプロジェクトの名前。省略すると「<元の名前> 粗編集」。",
+        ),
+    ] = None,
+) -> dict[str, Any]:
+    """候補の範囲だけを時間順につないだ粗編集のプロジェクトを、新しい FCPXML として保存する。
+
+    元のファイルは変更しない。クリップは素材ごと複製するので、音声と映像はずれない。
+    トランジションと、範囲からはみ出す接続クリップ (字幕、BGM など) は外して、結果に一覧で返す。
+    速度を変えたクリップにかかる範囲は未対応 (エラーになる)。
+    """
+    try:
+        return service.cut_by_candidates_file(
+            path,
+            [r.model_dump() for r in ranges],
+            project,
+            pad_before_s=f"{pad_before_s:.6f}",
+            pad_after_s=f"{pad_after_s:.6f}",
+            time_basis=time_basis,
+            clip_index=clip_index,
+            name=name,
         )
     except FcpAssistError as exc:
         raise ToolError(str(exc)) from None
