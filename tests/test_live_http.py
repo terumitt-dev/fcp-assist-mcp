@@ -18,10 +18,10 @@ import urllib.request
 
 import pytest
 
-from fcp_assist_mcp import server as srv
-from fcp_assist_mcp import service
-from fcp_assist_mcp.errors import FcpAssistError
-from fcp_assist_mcp.platform import mac
+from scissaihands import server as srv
+from scissaihands import service
+from scissaihands.errors import FcpAssistError
+from scissaihands.platform import mac
 
 
 class FakeOpen:
@@ -300,7 +300,7 @@ _INIT = {
 def test_http_server_answers_on_localhost_and_lists_the_tools(http_server):
     status, headers, text = _post(http_server, _INIT)
     assert status == 200
-    assert _json_from(text)["result"]["serverInfo"]["name"] == "fcp-assist-mcp"
+    assert _json_from(text)["result"]["serverInfo"]["name"] == "scissaihands"
     session = {k.lower(): v for k, v in headers.items()}.get("mcp-session-id")
     assert session
     status, _, _ = _post(

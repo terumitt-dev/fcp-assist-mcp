@@ -2,8 +2,8 @@ from fractions import Fraction
 
 import pytest
 
-from fcp_assist_mcp.errors import FcpAssistError
-from fcp_assist_mcp.fcpxml.timecode import (
+from scissaihands.errors import FcpAssistError
+from scissaihands.fcpxml.timecode import (
     format_time,
     format_time_on_grid,
     parse_time,
@@ -63,7 +63,7 @@ def test_format_on_grid_keeps_value_and_uses_frame_denominator():
 
 
 def test_raw_denominator_keeps_the_unreduced_form():
-    from fcp_assist_mcp.fcpxml.timecode import raw_denominator
+    from scissaihands.fcpxml.timecode import raw_denominator
 
     assert raw_denominator("100/3000s") == 3000
     assert raw_denominator("1001/30000s") == 30000

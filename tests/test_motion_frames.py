@@ -12,11 +12,11 @@ from audio_helpers import synth, write_wav
 from mcp.types import ImageContent, TextContent
 from video_helpers import frames, mean_brightness, write_video
 
-from fcp_assist_mcp import server as srv
-from fcp_assist_mcp import service
-from fcp_assist_mcp.analysis import motion
-from fcp_assist_mcp.analysis.ffmpeg import find_ffmpeg
-from fcp_assist_mcp.errors import FcpAssistError
+from scissaihands import server as srv
+from scissaihands import service
+from scissaihands.analysis import motion
+from scissaihands.analysis.ffmpeg import find_ffmpeg
+from scissaihands.errors import FcpAssistError
 
 
 @pytest.fixture
@@ -464,7 +464,7 @@ def _is_running(pid):
 def test_oversized_frame_stops_ffmpeg_right_away(tmp_path, monkeypatch):
     import time
 
-    from fcp_assist_mcp.analysis import ffmpeg as ff
+    from scissaihands.analysis import ffmpeg as ff
 
     pid_file = tmp_path / "pid"
     monkeypatch.setenv("FCP_FFMPEG", str(_fake_ffmpeg(tmp_path, pid_file, 4 << 20)))
@@ -480,7 +480,7 @@ def test_oversized_frame_stops_ffmpeg_right_away(tmp_path, monkeypatch):
 def test_error_while_analyzing_stops_ffmpeg_right_away(projects_dir, tmp_path, monkeypatch, kind):
     import time
 
-    from fcp_assist_mcp.analysis import peaks
+    from scissaihands.analysis import peaks
 
     name = "x.mp4" if kind == "motion" else "x.wav"
     (projects_dir / name).write_bytes(b"\0" * 16)

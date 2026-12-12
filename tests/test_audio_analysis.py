@@ -10,10 +10,10 @@ from pathlib import Path
 import pytest
 from audio_helpers import synth, write_wav
 
-from fcp_assist_mcp import server as srv
-from fcp_assist_mcp import service
-from fcp_assist_mcp.analysis.ffmpeg import find_ffmpeg
-from fcp_assist_mcp.errors import FcpAssistError
+from scissaihands import server as srv
+from scissaihands import service
+from scissaihands.analysis.ffmpeg import find_ffmpeg
+from scissaihands.errors import FcpAssistError
 
 
 def _ffmpeg() -> str:
@@ -209,7 +209,7 @@ def test_playlist_cannot_make_ffmpeg_fetch_external_urls(projects_dir, ffmpeg_bi
     防御は 3 段ある: (1) .m3u8 など再生リストの拡張子を受け付けない、(2) 入力に使えるプロトコルを
     file だけにする、(3) ffmpeg 自身の既定 (ローカルの再生リストからの http を拒否)。
     """
-    from fcp_assist_mcp.analysis.ffmpeg import stream_pcm
+    from scissaihands.analysis.ffmpeg import stream_pcm
 
     _CountingHandler.hits = 0
     httpd = HTTPServer(("127.0.0.1", 0), _CountingHandler)
@@ -283,7 +283,7 @@ def _fake_ffmpeg(tmp_path: Path, body: str) -> Path:
 def test_timeout_applies_even_when_ffmpeg_hangs(tmp_path, monkeypatch, body):
     import time
 
-    from fcp_assist_mcp.analysis.ffmpeg import stream_pcm
+    from scissaihands.analysis.ffmpeg import stream_pcm
 
     monkeypatch.setenv("FCP_FFMPEG", str(_fake_ffmpeg(tmp_path, body)))
     started = time.monotonic()
@@ -293,7 +293,7 @@ def test_timeout_applies_even_when_ffmpeg_hangs(tmp_path, monkeypatch, body):
 
 
 def test_normal_run_is_not_cut_by_the_watchdog(projects_dir, ffmpeg_bin):
-    from fcp_assist_mcp.analysis.ffmpeg import stream_pcm
+    from scissaihands.analysis.ffmpeg import stream_pcm
 
     write_wav(projects_dir / "g.wav", synth(seconds=5, impacts=(), cheer=None))
     total = sum(len(c) for c in stream_pcm(projects_dir / "g.wav", timeout_s=30))
@@ -301,7 +301,7 @@ def test_normal_run_is_not_cut_by_the_watchdog(projects_dir, ffmpeg_bin):
 
 
 def test_find_ffmpeg_ignores_a_directory_at_a_common_location(tmp_path, monkeypatch):
-    from fcp_assist_mcp.analysis import ffmpeg as ff
+    from scissaihands.analysis import ffmpeg as ff
 
     monkeypatch.delenv("FCP_FFMPEG", raising=False)
     monkeypatch.setenv("PATH", "")
@@ -343,7 +343,7 @@ def test_disguised_playlist_pointing_to_a_local_file_outside_is_refused(
 
 
 def test_every_allowed_suffix_has_a_demuxer_that_ffmpeg_knows(ffmpeg_bin):
-    from fcp_assist_mcp.security import ALLOWED_MEDIA_SUFFIXES, MEDIA_DEMUXERS
+    from scissaihands.security import ALLOWED_MEDIA_SUFFIXES, MEDIA_DEMUXERS
 
     assert ALLOWED_MEDIA_SUFFIXES == frozenset(MEDIA_DEMUXERS)
     for suffix, demuxer in MEDIA_DEMUXERS.items():

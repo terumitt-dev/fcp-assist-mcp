@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from fcp_assist_mcp import server as srv
-from fcp_assist_mcp import service
-from fcp_assist_mcp.errors import FcpAssistError
-from fcp_assist_mcp.fcpxml.timecode import parse_time
+from scissaihands import server as srv
+from scissaihands import service
+from scissaihands.errors import FcpAssistError
+from scissaihands.fcpxml.timecode import parse_time
 
 
 def _spine(path: Path) -> list[ET.Element]:

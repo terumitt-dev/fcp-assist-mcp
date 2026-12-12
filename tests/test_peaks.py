@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 from audio_helpers import synth
 
-from fcp_assist_mcp.analysis import peaks
-from fcp_assist_mcp.errors import FcpAssistError
+from scissaihands.analysis import peaks
+from scissaihands.errors import FcpAssistError
 
 
 def _envelope(samples, chunk=None):

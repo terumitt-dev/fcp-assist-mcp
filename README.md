@@ -1,13 +1,22 @@
-# fcp-assist-mcp
+# ScissAIhands
 
-Final Cut Pro (FCP) の編集を、Claude や ChatGPT から MCP 経由で支援するローカルツールです。
-素材の音と動きから見せ場を拾い、カットとマーカーを入れた FCPXML を出力することを目指しています。
+ScissAIhands (シザーハンズ) は、動画の編集を AI が手伝うための、ローカルで動くツールです。
+素材の音と動きと声から見せ場を拾い、スロー・テロップ・カット・マーカーを入れた
+**下書きの FCPXML** を作ります。仕上げは人が Final Cut Pro (FCP) で行います。
+今は FCP 向けで、題材はソフトボールの動画ですが、ほかのジャンルにも使える作りを目指しています。
+Claude Code や Codex などの AI から、MCP 経由で使えます。
+
+名前は **Sciss*AI*hands**。AI が手を貸す (assist) という意味の言葉遊びです。
+映画やその関係者とは無関係で、公式のものでもありません。
 
 > **開発中**: 今できるのは「FCPXML を読む」「指定した時刻にマーカーを追加する」
 > 「動画の音から見せ場の候補 (打球音や歓声) を見つける」「指定した範囲にスロー再生を付ける」
 > 「動画の動きの量と場面の切り替わりを調べる」「指定した範囲の画像を取り出す」
 > 「見せ場の候補の範囲だけをつないだ粗編集を作る」「過去の編集のくせ (プロファイル) を集計し、当てはめる」
 > 「できた FCPXML を、起動中の FCP に取り込ませる」です。stdio のほか、HTTP でも起動できます。
+
+> **以前の名前 (fcp-assist-mcp) で登録していた方へ**: MCP サーバ名と起動コマンドが `scissaihands` に変わりました。
+> Claude や Codex の設定にある登録名とコマンドを書き換えてください。以前に保存したプロファイルは、そのまま使えます。
 
 ## 注意 (必ずお読みください)
 
@@ -31,9 +40,9 @@ Final Cut Pro (FCP) の編集を、Claude や ChatGPT から MCP 経由で支援
 ```json
 {
   "mcpServers": {
-    "fcp-assist-mcp": {
+    "scissaihands": {
       "command": "uv",
-      "args": ["run", "--project", "/path/to/fcp-assist-mcp", "fcp-assist-mcp"],
+      "args": ["run", "--project", "/path/to/scissaihands", "scissaihands"],
       "env": {
         "FCP_PROJECTS_DIR": "/path/to/your/fcpxml-folder",
         "FCP_MEDIA_DIRS": "/path/to/your/videos"
@@ -114,7 +123,7 @@ stdio に対応していない MCP クライアントのために、HTTP (Stream
 
 ```sh
 FCP_PROJECTS_DIR=/path/to/your/fcpxml-folder FCP_MEDIA_DIRS=/path/to/your/videos \
-  uv run --project /path/to/fcp-assist-mcp fcp-assist-mcp --http --port 8000
+  uv run --project /path/to/scissaihands scissaihands --http --port 8000
 ```
 
 - `http://127.0.0.1:8000/mcp` で待ち受けます。ポートの既定は 8000 です。
@@ -126,7 +135,7 @@ FCP_PROJECTS_DIR=/path/to/your/fcpxml-folder FCP_MEDIA_DIRS=/path/to/your/videos
   あなたの FCP や許可フォルダを操作するのを防ぎます。
   トークンを自分で決めるときは、環境変数 `FCP_HTTP_TOKEN` に、24 文字以上の英数字と `. _ ~ + / = -` だけの文字列を設定します
   (短すぎるものや、使えない文字を含むものは、起動を断ります。この場合、トークンは表示しません)。
-- 接続の例 (Claude Code): `claude mcp add --transport http fcp-assist-mcp http://127.0.0.1:8000/mcp --header "Authorization: Bearer <トークン>"`
+- 接続の例 (Claude Code): `claude mcp add --transport http scissaihands http://127.0.0.1:8000/mcp --header "Authorization: Bearer <トークン>"`
   (オプションの書き方は、お使いのバージョンの `claude mcp add --help` で確認してください)
 - ChatGPT の Web 版のように、インターネット側から接続するには、トンネルなどで外に公開する必要があります。
   外に公開する方法は用意していません (要件定義の未確定事項: ChatGPT のどの画面で使うか)。

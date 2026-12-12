@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from fcp_assist_mcp import service
-from fcp_assist_mcp.errors import FcpAssistError
-from fcp_assist_mcp.fcpxml import document
+from scissaihands import service
+from scissaihands.errors import FcpAssistError
+from scissaihands.fcpxml import document
 
 
 def _sha(path: Path) -> str:

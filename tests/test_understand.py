@@ -13,11 +13,11 @@ import pytest
 from audio_helpers import synth, write_wav
 from video_helpers import frames, write_video
 
-from fcp_assist_mcp import server as srv
-from fcp_assist_mcp import service
-from fcp_assist_mcp.analysis import speech
-from fcp_assist_mcp.analysis.ffmpeg import find_ffmpeg
-from fcp_assist_mcp.errors import FcpAssistError
+from scissaihands import server as srv
+from scissaihands import service
+from scissaihands.analysis import speech
+from scissaihands.analysis.ffmpeg import find_ffmpeg
+from scissaihands.errors import FcpAssistError
 
 
 @pytest.fixture
@@ -105,9 +105,9 @@ def test_failing_stt_is_reported_not_raised(clip, tmp_path, monkeypatch):
 
 def test_temp_folder_is_removed_even_on_failure(clip, tmp_path, monkeypatch):
     monkeypatch.setenv(speech.ENV_VAR, str(_fake_stt(tmp_path, "exit 1")))
-    before = set(Path(tempfile.gettempdir()).glob("fcp-assist-stt-*"))
+    before = set(Path(tempfile.gettempdir()).glob("scissaihands-stt-*"))
     service.understand_video_file("game.mp4", save=False)
-    assert set(Path(tempfile.gettempdir()).glob("fcp-assist-stt-*")) == before
+    assert set(Path(tempfile.gettempdir()).glob("scissaihands-stt-*")) == before
 
 
 def test_stt_receives_a_wav_and_a_minimal_environment(clip, tmp_path, monkeypatch):
@@ -224,7 +224,7 @@ def test_grandchild_processes_are_stopped_too(clip, tmp_path, monkeypatch):
     pid_file = tmp_path / "pid"
     body = f"sleep 300 &\necho $! > {pid_file}\nwait"
     monkeypatch.setenv(speech.ENV_VAR, str(_fake_stt(tmp_path, body)))
-    monkeypatch.setattr(speech, "TIMEOUT_S", 1.0)
+    monkeypatch.setattr(speech, "TIMEOUT_S", 4.0)  # 補助コマンドが pid を書くまでの余裕
     service.understand_video_file("game.mp4", save=False)
     pid = int(pid_file.read_text())
     for _ in range(50):
