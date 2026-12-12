@@ -118,3 +118,38 @@ def test_granted_media_still_checks_the_file_type(projects_dir, outside):
     security.grant_file(str(outside / "note.txt"))
     with pytest.raises(FcpAssistError):
         security.resolve_media_file(str(outside / "note.txt"), security.media_roots())
+
+
+def test_granting_and_reading_at_the_same_time_is_safe(projects_dir, outside):
+    """画面 (登録) と別スレッドの解析 (参照) が同時に動いても、壊れない。"""
+    import threading
+
+    files = []
+    for n in range(40):
+        f = outside / f"f{n}.wav"
+        f.write_bytes(b"x")
+        files.append(f)
+    errors: list[BaseException] = []
+    stop = threading.Event()
+
+    def reader():
+        try:
+            while not stop.is_set():
+                for f in files[:5]:
+                    security._granted(f.resolve())
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=reader) for _ in range(4)]
+    for t in threads:
+        t.start()
+    try:
+        for _ in range(30):
+            for f in files:
+                security.grant_file(str(f))
+            security.revoke_all_grants()
+    finally:
+        stop.set()
+        for t in threads:
+            t.join()
+    assert errors == []
