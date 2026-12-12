@@ -251,3 +251,38 @@ def test_source_zone_shows_only_the_latest_video(win, tmp_path):
         (tmp_path / name).write_bytes(b"x")
         win.video.dropEvent(_Drop([tmp_path / name]))
     assert win.video.files.count() == 1 and "b.mov" in win.video.files.item(0).text()
+
+
+def test_rejected_drop_keeps_the_list_and_the_target_in_sync(win, tmp_path):
+    good = tmp_path / "a.mov"
+    good.write_bytes(b"x")
+    win.video.dropEvent(_Drop([good]))
+    bad = tmp_path / "memo.txt"
+    bad.write_text("x")
+    win.video.dropEvent(_Drop([bad]))
+    texts = [win.video.files.item(i).text() for i in range(win.video.files.count())]
+    assert any("a.mov" in t and t.startswith("✓") for t in texts)  # 調べる対象が一覧に残る
+    assert any("memo.txt" in t and t.startswith("×") for t in texts)
+    assert win.source == good and win.run.isEnabled()
+
+
+def test_results_from_the_worker_thread_are_applied_on_the_gui_thread(
+    win, tmp_path, monkeypatch, qapp
+):
+    import threading
+
+    seen = {}
+    monkeypatch.setattr(window.service, "understand_video_file", lambda p, **k: {"media": "x"})
+    monkeypatch.setattr(
+        window,
+        "summarize",
+        lambda notes: seen.setdefault("worker", threading.current_thread()) and "ok",
+    )
+    a = tmp_path / "a.mov"
+    a.write_bytes(b"x")
+    win.video.dropEvent(_Drop([a]))
+    win.run.click()
+    QThreadPool.globalInstance().waitForDone(30000)
+    qapp.processEvents()
+    assert seen["worker"] is threading.main_thread()  # 結果の反映は、画面のスレッドで動く
+    assert win.result.toPlainText() == "ok"

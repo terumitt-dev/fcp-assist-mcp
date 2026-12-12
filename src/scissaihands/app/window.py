@@ -45,8 +45,8 @@ class Store:
 
 
 class _Signals(QObject):
-    done = Signal(object)
-    failed = Signal(str)
+    done = Signal(object, object)  # (ジョブ, 結果)
+    failed = Signal(object, str)  # (ジョブ, メッセージ)
 
 
 class _Job(QRunnable):
@@ -63,11 +63,11 @@ class _Job(QRunnable):
         try:
             result = service.understand_video_file(str(self.path), use_speech=self.use_speech)
         except FcpAssistError as exc:
-            self.signals.failed.emit(str(exc))
+            self.signals.failed.emit(self, str(exc))
         except Exception:  # 画面が固まらないように。詳細 (パスなど) は見せない
-            self.signals.failed.emit("予期しないエラーが起きました。もう一度試してください。")
+            self.signals.failed.emit(self, "予期しないエラーが起きました。もう一度試してください。")
         else:
-            self.signals.done.emit(result)
+            self.signals.done.emit(self, result)
 
 
 class DropZone(QFrame):
@@ -223,9 +223,11 @@ class MainWindow(QMainWindow):
 
     def _accept(self, zone: DropZone, paths: list[Path], role: str) -> None:
         items = logic.accept(paths, role)
-        zone.show_result(items, replace=(role == logic.SOURCE))  # 素材は、最後の 1 本だけが対象
+        accepted = [i for i in items if i.accepted]
+        # 素材は、最後に受け付けた 1 本だけが対象。受け付けたものが無いときは、一覧を置き換えない
+        # (一覧と、実際に調べる対象を、いつも一致させる)
+        zone.show_result(items, replace=(role == logic.SOURCE and bool(accepted)))
         if role == logic.SOURCE:
-            accepted = [i for i in items if i.accepted]
             if accepted:
                 self.source = accepted[-1].path
                 self._refresh()
@@ -235,8 +237,9 @@ class MainWindow(QMainWindow):
             return
         self.result.setPlainText("調べています…")
         job = _Job(self.source, use_speech=True)
-        job.signals.done.connect(lambda notes, j=job: self._finished(j, notes))
-        job.signals.failed.connect(lambda message, j=job: self._failed(j, message))
+        # 画面のメソッドに直接つなぐ (画面のスレッドで確実に動かすため)
+        job.signals.done.connect(self._finished)
+        job.signals.failed.connect(self._failed)
         self._job = job
         self._refresh()
         self.pool.start(job)
