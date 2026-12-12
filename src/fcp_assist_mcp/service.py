@@ -14,7 +14,7 @@ from typing import Any
 from .analysis import motion, peaks
 from .analysis.ffmpeg import SAMPLE_RATE, grab_frame, stream_gray_frames, stream_pcm
 from .errors import FcpAssistError
-from .fcpxml import cuts, document, markers, reader, slowmo
+from .fcpxml import cuts, document, markers, reader, slowmo, titles
 from .fcpxml import profile as profiles
 from .fcpxml.timecode import parse_user_time
 from .security import (
@@ -794,5 +794,97 @@ def apply_profile_file(
             "plan は各クリップの扱い (around_markers: マーカーの前後だけ残す、"
             "shortened: 先頭から短くした、kept: そのまま、removed: 外した) です。"
             "FCP で取り込む前に、バックアップを取ってください。"
+        ),
+    }
+
+
+# --- テロップ (タイトル) ---------------------------------------------------------------------
+
+MAX_TEMPLATE_SOURCES = 20
+MAX_TEMPLATES_LISTED = 100
+
+
+def _load_templates(sources: list[str], root_dir: Path) -> list[titles.Template]:
+    """テンプレートの元の FCPXML から、タイトルを取り出す (編集中の文書とは別に読み込む)。"""
+    if not sources:
+        raise FcpAssistError(
+            "template_sources が空です。",
+            hint="タイトルを含む FCPXML を 1 つ以上指定してください。",
+        )
+    if len(sources) > MAX_TEMPLATE_SOURCES:
+        raise FcpAssistError(f"template_sources は {MAX_TEMPLATE_SOURCES} 件までです。")
+    found: list[titles.Template] = []
+    for number, source in enumerate(sources):
+        if not isinstance(source, str) or not source.strip():
+            raise FcpAssistError(f"template_sources の {number + 1} 件目が空です。")
+        file_path, _ = resolve_fcpxml_file(source, root_dir)
+        found.extend(titles.extract_templates(document.load(file_path).root, number))
+    return titles.dedupe_templates(found)
+
+
+def list_title_templates_file(template_sources: list[str]) -> dict[str, Any]:
+    """過去の FCPXML のタイトルを、テンプレートの一覧 (見た目の特徴) で返す。変更はしない。"""
+    root_dir = allowed_root()
+    templates = _load_templates(template_sources, root_dir)
+    listed = titles.list_descriptors(templates)[:MAX_TEMPLATES_LISTED]
+    return {
+        "count": len(templates),
+        "templates": listed,
+        "note": (
+            "index を fcp_add_titles の template に指定します。sample_text は、そのタイトルに"
+            "入っていた文字の例です (雰囲気の目安)。"
+        ),
+    }
+
+
+def add_titles_file(
+    path: str,
+    title_inputs: list[dict[str, Any]],
+    template_sources: list[str] | None = None,
+    project: str | None = None,
+) -> dict[str, Any]:
+    """過去のタイトルを複製し、文字と時間を差し替えたテロップを付けて、新しい FCPXML で保存する。"""
+    root_dir = allowed_root()
+    file_path, source = resolve_fcpxml_file(path, root_dir)
+    templates = _load_templates(template_sources or [path], root_dir)
+
+    requests: list[titles.TitleRequest] = []
+    for number, item in enumerate(title_inputs, start=1):
+        if not isinstance(item, dict):
+            raise FcpAssistError(
+                f"{number} 件目: タイトルの形式が不正です。",
+                hint='各タイトルは {"time": ..., "text": ...} の形で指定してください。',
+            )
+        try:
+            time = parse_user_time(item["time"])
+            text = item["text"]
+        except KeyError as exc:
+            raise FcpAssistError(
+                f"{number} 件目: {exc.args[0]} が指定されていません。",
+                hint='各タイトルは {"time": ..., "text": ...} の形で指定してください。',
+            ) from None
+        duration_text = item.get("duration")
+        template = item.get("template")
+        requests.append(
+            titles.TitleRequest(
+                time=time,
+                text=text,
+                template=0 if template is None else template,
+                duration=parse_user_time(duration_text) if duration_text is not None else None,
+            )
+        )
+
+    doc = document.load(file_path)
+    placed = titles.add_titles(doc.root, requests, templates, project)
+    data = document.dump(doc)
+    mode = file_path.stat().st_mode & 0o666
+    saved = _save_first_free(unique_output_path(source, "titled"), data, mode, "*.titled*.fcpxml")
+    return {
+        "output": rel_to_root(saved, root_dir),
+        "added": len(placed),
+        "titles": placed,
+        "note": (
+            "元のファイルは変更していません。見た目 (種類・フォント・色・位置・動き) は、"
+            "テンプレートのまま引き継いでいます。FCP で取り込む前に、バックアップを取ってください。"
         ),
     }

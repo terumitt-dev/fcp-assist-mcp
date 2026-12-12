@@ -1,0 +1,409 @@
+"""過去のタイトルを複製して、文字と時間を差し替えたテロップを付ける。"""
+
+from __future__ import annotations
+
+import hashlib
+import xml.etree.ElementTree as ET  # noqa: S405
+from pathlib import Path
+
+import pytest
+
+from fcp_assist_mcp import server as srv
+from fcp_assist_mcp import service
+from fcp_assist_mcp.errors import FcpAssistError
+from fcp_assist_mcp.fcpxml.timecode import parse_time
+from fcp_assist_mcp.fcpxml.titles import split_trailing_emoji
+
+TEMPLATES = ["sample_titles.fcpxml"]
+
+
+def _v15(projects_dir: Path, name: str) -> str:
+    """付ける先を、テンプレートと同じ版 (1.15) にしたコピー。"""
+    text = (
+        (projects_dir / name)
+        .read_text()
+        .replace('<fcpxml version="1.13">', '<fcpxml version="1.15">')
+    )
+    out = f"v15_{name}"
+    (projects_dir / out).write_text(text)
+    return out
+
+
+def _root(path: Path) -> ET.Element:
+    return ET.parse(path).getroot()  # noqa: S314 (テストの自作ファイル)
+
+
+def _titles(path: Path) -> list[ET.Element]:
+    return list(_root(path).iter("title"))
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _all_ids(root: ET.Element) -> list[str]:
+    return [e.get("id") for e in root.iter() if e.get("id")]
+
+
+def _run_texts(title: ET.Element) -> list[str]:
+    return ["".join(r.itertext()) for r in title.find("text")]  # type: ignore[union-attr]
+
+
+# --- 絵文字の分け方 -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("ナイス！🔥", ("ナイス！", "🔥")),
+        ("OK 👍", ("OK", "👍")),
+        ("全然ちげー 🙏", ("全然ちげー", "🙏")),
+        ("ありがとう🙏🏻", ("ありがとう", "🙏🏻")),
+        ("やった 👨‍👩‍👧", ("やった", "👨‍👩‍👧")),
+        ("🔥🔥", ("🔥🔥", "")),  # 絵文字だけは分けない
+        ("ただの文字", ("ただの文字", "")),
+        ("!!", ("!!", "")),
+        ("🔥 先頭だけ", ("🔥 先頭だけ", "")),
+        ("", ("", "")),
+    ],
+)
+def test_split_trailing_emoji(text, expected):
+    assert split_trailing_emoji(text) == expected
+
+
+# --- テンプレートの一覧 ---------------------------------------------------------------------------
+
+
+def test_templates_are_listed_with_their_look_and_duplicates_are_merged(projects_dir):
+    result = service.list_title_templates_file(TEMPLATES)
+    assert result["count"] == 2  # 3 つのうち、見た目が同じ 2 つは 1 つにまとまる
+    first, second = result["templates"]
+    assert (first["index"], first["effect"], first["font"], first["font_size"]) == (
+        0,
+        "Basic Title",
+        "Helvetica",
+        "120",
+    )
+    assert first["color"] == "#E633E6" and first["bold"] is True
+    assert first["duration_seconds"] == 2.0 and first["animated"] is True
+    assert (second["index"], second["effect"], second["lane"]) == (1, "Lower Third", "2")
+    assert first["sample_text"] == "Sample👍"
+
+
+def test_listing_is_read_only_and_does_not_leak_absolute_paths(projects_dir):
+    before = _sha(projects_dir / "sample_titles.fcpxml")
+    result = service.list_title_templates_file(TEMPLATES)
+    assert _sha(projects_dir / "sample_titles.fcpxml") == before
+    assert str(projects_dir) not in str(result)
+
+
+def test_file_without_titles_gives_an_actionable_error(projects_dir):
+    with pytest.raises(FcpAssistError, match="テンプレート"):
+        service.add_titles_file(
+            "sample_basic.fcpxml",
+            [{"time": "1", "text": "x"}],
+            template_sources=["sample_basic.fcpxml"],
+        )
+
+
+# --- 付ける ---------------------------------------------------------------------------------------
+
+
+def test_clone_replaces_text_and_time_but_keeps_the_look(projects_dir, dtd_validator):
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    result = service.add_titles_file(
+        target, [{"time": "3", "text": "ナイス！🔥", "template": 0}], TEMPLATES
+    )
+    out = projects_dir / result["output"]
+    [title] = _titles(out)
+    assert _run_texts(title) == ["ナイス！", "🔥"]
+    # 時刻: 親クリップは素材の 11 秒から。タイムラインの 3 秒 = 親の中の 14 秒
+    assert parse_time(title.get("offset")) == 14
+    assert parse_time(title.get("duration")) == 2  # テンプレートの長さ
+    assert title.get("lane") == "1"
+    # 見た目はそのまま (位置・アニメーション・フォント・色)
+    assert title.find("param").get("value") == "-100 200"
+    assert title.find(".//keyframeAnimation") is not None
+    style = title.find("text-style-def/text-style")
+    assert (style.get("font"), style.get("fontSize"), style.get("fontColor")) == (
+        "Helvetica",
+        "120",
+        "0.9 0.2 0.9 1",
+    )
+    assert title.get("name") == "ナイス！🔥 - Basic Title"  # FCP と同じ付け方 (文字 - 種類)
+    dtd_validator(out, "1.15")
+
+
+def test_effect_is_copied_once_and_ids_stay_unique(projects_dir, dtd_validator):
+    target = _v15(projects_dir, "sample_30p.fcpxml")  # 付ける先には effect が無い
+    result = service.add_titles_file(
+        target,
+        [
+            {"time": "1", "text": "a", "template": 0},
+            {"time": "5", "text": "b", "template": 0},  # 同じテンプレートをもう一度
+            {"time": "8", "text": "c", "template": 1},
+        ],
+        TEMPLATES,
+    )
+    root = _root(projects_dir / result["output"])
+    effects = root.find("resources").findall("effect")  # type: ignore[union-attr]
+    assert sorted(e.get("name") for e in effects) == ["Basic Title", "Lower Third"]  # 重複なし
+    ids = _all_ids(root)
+    assert len(ids) == len(set(ids)), "ID が重なっている"
+    refs = {t.get("ref") for t in root.iter("title")}
+    assert refs <= {e.get("id") for e in effects}
+    # text-style の参照が、実在する定義を指している
+    defs = {d.get("id") for d in root.iter("text-style-def")}
+    assert {s.get("ref") for s in root.iter("text-style") if s.get("ref")} <= defs
+    dtd_validator(projects_dir / result["output"], "1.15")
+
+
+def test_effect_is_reused_when_the_target_already_has_it(projects_dir):
+    # テンプレートと同じファイルに付ける: effect は増えない
+    result = service.add_titles_file(
+        "sample_titles.fcpxml", [{"time": "5", "text": "again", "template": 0}]
+    )
+    root = _root(projects_dir / result["output"])
+    assert len(root.find("resources").findall("effect")) == 2  # type: ignore[union-attr]
+    assert len(list(root.iter("title"))) == 4
+    ids = _all_ids(root)
+    assert len(ids) == len(set(ids))
+
+
+def test_text_without_emoji_drops_the_second_run_and_its_definition(projects_dir, dtd_validator):
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    result = service.add_titles_file(target, [{"time": "3", "text": "いけー"}], TEMPLATES)
+    out = projects_dir / result["output"]
+    [title] = _titles(out)
+    assert _run_texts(title) == ["いけー"]
+    assert len(title.findall("text-style-def")) == 1  # 使われなくなった定義は外す
+    dtd_validator(out, "1.15")
+
+
+def test_single_run_template_keeps_the_whole_text_including_emoji(projects_dir):
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    result = service.add_titles_file(
+        target, [{"time": "3", "text": "ここ 🔥", "template": 1}], TEMPLATES
+    )
+    [title] = _titles(projects_dir / result["output"])
+    assert _run_texts(title) == ["ここ 🔥"]
+
+
+def test_multiline_text_is_kept(projects_dir):
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    result = service.add_titles_file(target, [{"time": "3", "text": "1 行目\n2 行目"}], TEMPLATES)
+    [title] = _titles(projects_dir / result["output"])
+    assert "1 行目\n2 行目" in "".join(title.find("text").itertext())  # type: ignore[union-attr]
+    assert title.get("name").startswith("1 行目 - ")
+
+
+def test_special_characters_are_escaped_not_injected(projects_dir, dtd_validator):
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    text = '<filter-video name="x"/> & "q"'
+    result = service.add_titles_file(target, [{"time": "3", "text": text}], TEMPLATES)
+    out = projects_dir / result["output"]
+    root = _root(out)
+    assert list(root.iter("filter-video")) == []
+    assert text in "".join(next(iter(root.iter("title"))).find("text").itertext())  # type: ignore[union-attr]
+    dtd_validator(out, "1.15")
+
+
+# --- 時間・長さ・lane -----------------------------------------------------------------------------
+
+
+def test_duration_can_be_overridden_and_is_cut_at_the_end_of_the_clip(projects_dir):
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    result = service.add_titles_file(
+        target,
+        [
+            {"time": "1", "text": "a", "duration": "1.5"},
+            {"time": "9.5", "text": "b", "duration": "5"},  # クリップは 10 秒まで
+        ],
+        TEMPLATES,
+    )
+    a, b = sorted(
+        _titles(projects_dir / result["output"]), key=lambda t: parse_time(t.get("offset"))
+    )
+    assert parse_time(a.get("duration")) == pytest.approx(1.5, abs=0.04)
+    end = parse_time(b.get("offset")) + parse_time(b.get("duration"))
+    assert end <= 21  # 親の中の時間でクリップの終わり (素材の 11 + 10 秒)
+
+
+def test_overlapping_titles_get_different_lanes_and_distant_ones_share(projects_dir):
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    result = service.add_titles_file(
+        target,
+        [
+            {"time": "1", "text": "a"},
+            {"time": "1.5", "text": "b"},  # a (1〜3 秒) と重なる
+            {"time": "6", "text": "c"},  # 離れている
+        ],
+        TEMPLATES,
+    )
+    lanes = {t["text"]: t["lane"] for t in result["titles"]}
+    assert lanes["a"] == 1 and lanes["b"] == 2 and lanes["c"] == 1
+
+
+def test_existing_connected_clips_are_taken_into_account(projects_dir):
+    # sample_connected の 1 つ目のクリップには、2〜4 秒に lane 1 の接続クリップがある
+    text = (
+        (projects_dir / "sample_connected.fcpxml")
+        .read_text()
+        .replace('<fcpxml version="1.13">', '<fcpxml version="1.15">')
+    )
+    (projects_dir / "conn15.fcpxml").write_text(text)
+    result = service.add_titles_file(
+        "conn15.fcpxml", [{"time": "3", "text": "x"}], template_sources=TEMPLATES
+    )
+    assert result["titles"][0]["lane"] == 2
+
+
+def test_title_order_inside_the_parent_follows_the_dtd(projects_dir, dtd_validator):
+    # sample_basic の 1 つ目のクリップにはマーカー、2 つ目には adjust-volume がある
+    target = _v15(projects_dir, "sample_basic.fcpxml")
+    result = service.add_titles_file(
+        target, [{"time": "2", "text": "a"}, {"time": "15", "text": "b"}], TEMPLATES
+    )
+    out = projects_dir / result["output"]
+    for clip in _root(out).iter("asset-clip"):
+        tags = [c.tag for c in clip]
+        if "title" in tags:
+            last_title = max(i for i, t in enumerate(tags) if t == "title")
+            for tag in ("marker", "filter-audio", "metadata"):
+                if tag in tags:
+                    assert tags.index(tag) > last_title, f"{tag} が title より前: {tags}"
+            if "adjust-volume" in tags:
+                assert tags.index("adjust-volume") < tags.index("title")
+    dtd_validator(out, "1.15")
+
+
+def test_title_on_a_slowed_clip_uses_the_retimed_local_time(projects_dir, dtd_validator):
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    slow = service.apply_slowmo_file(target, [{"start": "3", "end": "5"}])
+    # スロー後のタイムライン: 前 0〜3 秒、スロー 3〜7 秒、後 7〜12 秒。スローの中の 4 秒に付ける
+    result = service.add_titles_file(slow["output"], [{"time": "4", "text": "slow"}], TEMPLATES)
+    out = projects_dir / result["output"]
+    clips = list(_root(out).iter("asset-clip"))
+    parent = next(c for c in clips if c.find("title") is not None)
+    assert parent.find("timeMap") is not None
+    expected = parse_time(parent.get("start")) + (4 - parse_time(parent.get("offset")))
+    assert parse_time(parent.find("title").get("offset")) == expected
+    dtd_validator(out, "1.15")
+
+
+def test_title_works_on_a_rough_cut_output(projects_dir, dtd_validator):
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    cut = service.cut_by_candidates_file(
+        target, [{"start": "2", "end": "4"}], pad_before_s=0, pad_after_s=0
+    )
+    result = service.add_titles_file(cut["output"], [{"time": "0.5", "text": "cut"}], TEMPLATES)
+    dtd_validator(projects_dir / result["output"], "1.15")
+
+
+# --- 拒否するもの --------------------------------------------------------------------------------
+
+
+def test_newer_template_version_than_the_target_is_refused(projects_dir):
+    # 付ける先 (sample_30p) は 1.13、テンプレートは 1.15
+    with pytest.raises(FcpAssistError, match="版"):
+        service.add_titles_file("sample_30p.fcpxml", [{"time": "3", "text": "x"}], TEMPLATES)
+
+
+@pytest.mark.parametrize(
+    ("item", "match"),
+    [
+        ({"time": "3", "text": ""}, "空"),
+        ({"time": "3", "text": "   "}, "空"),
+        ({"time": "3", "text": "x" * 101}, "長すぎ"),
+        ({"time": "3", "text": "a\x00b"}, "制御文字"),
+        ({"time": "3", "text": "a\x08b"}, "制御文字"),
+        ({"time": "3", "text": "a\ud800b"}, "制御文字"),
+        ({"time": "-1", "text": "x"}, "負"),
+        ({"time": "99", "text": "x"}, "範囲外"),
+        ({"time": "3", "text": "x", "template": 9}, "テンプレート"),
+        ({"time": "3", "text": "x", "template": -1}, "テンプレート"),
+        ({"time": "3", "text": "x", "duration": "0.01"}, "長さ"),
+        ({"time": "3", "text": "x", "duration": "99"}, "長さ"),
+        ({"time": "3"}, "text"),
+        ({"text": "x"}, "time"),
+    ],
+)
+def test_bad_inputs_are_refused_and_nothing_is_written(projects_dir, item, match):
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    names = sorted(p.name for p in projects_dir.iterdir())
+    with pytest.raises(FcpAssistError, match=match):
+        service.add_titles_file(target, [item], TEMPLATES)
+    assert sorted(p.name for p in projects_dir.iterdir()) == names
+
+
+def test_title_on_a_gap_is_refused(projects_dir):
+    target = _v15(projects_dir, "sample_basic.fcpxml")
+    with pytest.raises(FcpAssistError, match="gap"):
+        service.add_titles_file(target, [{"time": "31", "text": "x"}], TEMPLATES)
+
+
+def test_too_many_and_malformed_requests_are_refused(projects_dir):
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    with pytest.raises(FcpAssistError, match="多すぎ"):
+        service.add_titles_file(target, [{"time": "3", "text": "x"}] * 101, TEMPLATES)
+    with pytest.raises(FcpAssistError, match="形式が不正"):
+        service.add_titles_file(target, ["x"], TEMPLATES)  # type: ignore[list-item]
+    with pytest.raises(FcpAssistError, match="titles"):
+        service.add_titles_file(target, [], TEMPLATES)
+
+
+def test_all_or_nothing_when_one_title_is_invalid(projects_dir):
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    names = sorted(p.name for p in projects_dir.iterdir())
+    with pytest.raises(FcpAssistError, match="2 件目"):
+        service.add_titles_file(
+            target, [{"time": "3", "text": "ok"}, {"time": "99", "text": "ng"}], TEMPLATES
+        )
+    assert sorted(p.name for p in projects_dir.iterdir()) == names
+
+
+def test_original_and_template_files_are_never_modified_and_outputs_never_overwritten(projects_dir):
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    before = (_sha(projects_dir / target), _sha(projects_dir / "sample_titles.fcpxml"))
+    a = service.add_titles_file(target, [{"time": "3", "text": "x"}], TEMPLATES)
+    first = _sha(projects_dir / a["output"])
+    b = service.add_titles_file(target, [{"time": "5", "text": "y"}], TEMPLATES)
+    assert a["output"] != b["output"]
+    assert _sha(projects_dir / a["output"]) == first
+    assert (_sha(projects_dir / target), _sha(projects_dir / "sample_titles.fcpxml")) == before
+
+
+def test_template_outside_the_allowed_folder_is_refused(projects_dir, tmp_path):
+    outside = tmp_path / "outside.fcpxml"
+    outside.write_text((projects_dir / "sample_titles.fcpxml").read_text())
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    with pytest.raises(FcpAssistError, match="許可フォルダ"):
+        service.add_titles_file(target, [{"time": "3", "text": "x"}], [str(outside)])
+    with pytest.raises(FcpAssistError, match="許可フォルダ"):
+        service.list_title_templates_file(["../outside.fcpxml"])
+
+
+# --- MCP ツール ---------------------------------------------------------------------------------
+
+
+def test_tools_are_registered_with_safe_annotations():
+    import asyncio
+
+    tools = {t.name: t for t in asyncio.run(srv.server.list_tools())}
+    assert tools["fcp_list_title_templates"].annotations.read_only_hint is True
+    add = tools["fcp_add_titles"]
+    assert add.annotations.destructive_hint is False and add.annotations.open_world_hint is False
+
+
+def test_tools_end_to_end(projects_dir):
+    listed = srv.fcp_list_title_templates(TEMPLATES)
+    assert listed["count"] == 2
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    result = srv.fcp_add_titles(
+        target,
+        [srv.TitleInput(time="3", text="ナイス！🔥", template=0, duration=None)],
+        TEMPLATES,
+        None,
+    )
+    assert result["added"] == 1
+    assert str(projects_dir) not in str(result)

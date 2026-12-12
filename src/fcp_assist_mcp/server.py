@@ -498,6 +498,84 @@ def extract_frames(
     return [text, *(Image(data=data, format=fmt) for data, fmt in result.images)]
 
 
+class TitleInput(BaseModel):
+    time: Annotated[
+        str,
+        Field(
+            max_length=40, description='タイムライン先頭からの時刻。秒 ("12.5") か FCPXML 表記。'
+        ),
+    ]
+    text: Annotated[
+        str, Field(max_length=100, description="テロップの文字 (末尾の絵文字は別のランにする)。")
+    ]
+    template: Annotated[
+        int, Field(default=0, ge=0, le=1000, description="テンプレートの index (一覧で確認)。")
+    ]
+    duration: Annotated[
+        str | None,
+        Field(default=None, max_length=40, description="長さ。省略するとテンプレートの長さ。"),
+    ]
+
+
+@server.tool(
+    name="fcp_list_title_templates",
+    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False),
+)
+def fcp_list_title_templates(
+    template_sources: Annotated[
+        list[str],
+        Field(min_length=1, max_length=20, description="タイトルを含む過去の FCPXML のパス。"),
+    ],
+) -> dict[str, Any]:
+    """過去の FCPXML のタイトルを、テンプレート (種類・フォント・色・位置・長さ) の一覧で返す。"""
+    try:
+        return service.list_title_templates_file(template_sources)
+    except FcpAssistError as exc:
+        raise ToolError(str(exc)) from None
+
+
+@server.tool(
+    name="fcp_add_titles",
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=False,
+    ),
+)
+def fcp_add_titles(
+    path: Annotated[str, Field(max_length=1024, description="テロップを付ける FCPXML のパス。")],
+    titles: Annotated[
+        list[TitleInput],
+        Field(
+            min_length=1, max_length=100, description="付けるテロップ (時刻・文字・テンプレート)。"
+        ),
+    ],
+    template_sources: Annotated[
+        list[str] | None,
+        Field(
+            default=None,
+            max_length=20,
+            description="テンプレートの元の FCPXML。省略すると path 自身のタイトルを使う。",
+        ),
+    ] = None,
+    project: Annotated[
+        str | None,
+        Field(default=None, max_length=200, description="プロジェクト名 (複数あるとき)。"),
+    ] = None,
+) -> dict[str, Any]:
+    """過去のタイトルを複製し、文字と時間だけ差し替えたテロップを付けて、新しい FCPXML で保存する。
+
+    見た目は、テンプレートのまま引き継ぐ。元のファイルは変更しない。
+    """
+    try:
+        return service.add_titles_file(
+            path, [t.model_dump() for t in titles], template_sources, project
+        )
+    except FcpAssistError as exc:
+        raise ToolError(str(exc)) from None
+
+
 def main() -> None:
     server.run(transport="stdio")
 
