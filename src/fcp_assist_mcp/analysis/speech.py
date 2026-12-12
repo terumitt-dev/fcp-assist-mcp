@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess  # noqa: S404
 import tempfile
+import time
 import wave
 from pathlib import Path
 from typing import Any
@@ -94,6 +95,50 @@ def parse_lines(raw: str, offset: float) -> list[dict[str, Any]]:
     return rows
 
 
+POLL_S = 0.2
+
+
+def _run_limited(cmd: list[str], out_path: Path, env: dict[str, str]) -> int:
+    """cmd を実行して終了コードを返す。実行中も、時間と出力 (標準出力・標準エラー) の大きさを見張る。
+
+    上限を超えたら、その場でプロセスを終了させる (終わってから確かめるのでは、暴走した間に
+    一時フォルダの空きを使い切ってしまう)。
+    """
+    err_path = out_path.with_name("err.log")
+    with out_path.open("wb") as out, err_path.open("wb") as err:
+        try:
+            proc = subprocess.Popen(  # noqa: S603
+                cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env
+            )
+        except OSError:
+            raise FcpAssistError(
+                "音声認識の補助コマンドを起動できませんでした。",
+                hint=f"{ENV_VAR} のファイルを作り直してみてください。",
+            ) from None
+        deadline = time.monotonic() + TIMEOUT_S
+        try:
+            while True:
+                try:
+                    return proc.wait(timeout=POLL_S)
+                except subprocess.TimeoutExpired:
+                    pass
+                if out_path.stat().st_size > MAX_OUTPUT_BYTES or (
+                    err_path.stat().st_size > MAX_OUTPUT_BYTES
+                ):
+                    raise FcpAssistError(
+                        "音声認識の結果が大きすぎます。", hint="区間を分けてください。"
+                    )
+                if time.monotonic() >= deadline:
+                    raise FcpAssistError(
+                        "音声認識が時間切れになりました。",
+                        hint="start_s と duration_s で区間を分けてください。",
+                    )
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
 def transcribe(
     media: Path, *, start: float | None = None, duration: float | None = None
 ) -> list[dict[str, Any]]:
@@ -109,34 +154,12 @@ def transcribe(
             )
         out_path = work / "out.jsonl"
         env = {k: v for k, v in os.environ.items() if k in ("HOME", "PATH", "LANG", "TMPDIR")}
-        with out_path.open("wb") as out, tempfile.TemporaryFile() as err:
-            try:
-                proc = subprocess.run(  # noqa: S603
-                    [binary, str(wav_path), "ja_JP"],
-                    stdin=subprocess.DEVNULL,
-                    stdout=out,
-                    stderr=err,
-                    env=env,
-                    timeout=TIMEOUT_S,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired:
-                raise FcpAssistError(
-                    "音声認識が時間切れになりました。",
-                    hint="start_s と duration_s で区間を分けてください。",
-                ) from None
-            except OSError:
-                raise FcpAssistError(
-                    "音声認識の補助コマンドを起動できませんでした。",
-                    hint=f"{ENV_VAR} のファイルを作り直してみてください。",
-                ) from None
-        if proc.returncode != 0:
+        returncode = _run_limited([binary, str(wav_path), "ja_JP"], out_path, env)
+        if returncode != 0:
             raise FcpAssistError(
                 "音声認識に失敗しました。",
                 hint="macOS 26 以降で、日本語の音声認識データが入っているか確認してください。",
             )
-        if out_path.stat().st_size > MAX_OUTPUT_BYTES:
-            raise FcpAssistError("音声認識の結果が大きすぎます。", hint="区間を分けてください。")
         return parse_lines(out_path.read_text("utf-8", errors="replace"), start or 0.0)
     finally:
         with contextlib.suppress(OSError):

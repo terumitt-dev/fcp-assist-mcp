@@ -182,3 +182,27 @@ def test_stt_path_must_be_absolute_executable_file(monkeypatch, tmp_path):
     with pytest.raises(FcpAssistError):
         speech.find_stt()
     assert os.access(plain, os.X_OK) is False
+
+
+# --- 実行中の見張り ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("stream", ["1", "2"])
+def test_runaway_output_is_stopped_while_running(clip, tmp_path, monkeypatch, stream):
+    import time
+
+    monkeypatch.setenv(speech.ENV_VAR, str(_fake_stt(tmp_path, f"yes x >&{stream}")))
+    monkeypatch.setattr(speech, "MAX_OUTPUT_BYTES", 100_000)
+    started = time.monotonic()
+    notes = service.understand_video_file("game.mp4", save=False)
+    assert time.monotonic() - started < 30  # 15 分待たずに止まる
+    assert notes["speech"]["status"] == "unavailable"
+    assert "大きすぎ" in notes["speech"]["reason"]
+    assert notes["audio_peaks"]
+
+
+def test_hung_stt_is_stopped_at_the_deadline(clip, tmp_path, monkeypatch):
+    monkeypatch.setenv(speech.ENV_VAR, str(_fake_stt(tmp_path, "sleep 60")))
+    monkeypatch.setattr(speech, "TIMEOUT_S", 1.0)
+    notes = service.understand_video_file("game.mp4", save=False)
+    assert "時間切れ" in notes["speech"]["reason"]

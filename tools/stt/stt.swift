@@ -35,8 +35,10 @@ struct Main {
                             end = r.end.seconds
                         }
                     }
+                    // 時刻が取れなかった結果は出さない (0 秒の発話に見えてしまう)
+                    if start < 0 { continue }
                     let item: [String: Any] = [
-                        "start": max(start, 0), "end": max(end, 0),
+                        "start": start, "end": max(end, start),
                         "text": String(result.text.characters),
                     ]
                     if let data = try? JSONSerialization.data(withJSONObject: item),
