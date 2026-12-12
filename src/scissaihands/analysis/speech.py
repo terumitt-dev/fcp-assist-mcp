@@ -158,7 +158,7 @@ def transcribe(
 ) -> list[dict[str, Any]]:
     """動画の声を文字にして、(開始, 終了, 文字) の一覧を返す。時刻は動画の先頭からの秒。"""
     binary = find_stt()
-    work = Path(tempfile.mkdtemp(prefix="fcp-assist-stt-"))  # 0700
+    work = Path(tempfile.mkdtemp(prefix="scissaihands-stt-"))  # 0700
     try:
         wav_path = work / "audio.wav"
         if _write_wav(media, wav_path, start, duration) == 0:

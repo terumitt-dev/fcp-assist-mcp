@@ -9,10 +9,10 @@ import re
 import pytest
 from test_live_http import _INIT, TOKEN, _post, http_server  # noqa: F401
 
-from fcp_assist_mcp import http_auth
-from fcp_assist_mcp import server as srv
-from fcp_assist_mcp.errors import FcpAssistError
-from fcp_assist_mcp.http_auth import BearerAuth
+from scissaihands import http_auth
+from scissaihands import server as srv
+from scissaihands.errors import FcpAssistError
+from scissaihands.http_auth import BearerAuth
 
 # --- ASGI の単体テスト --------------------
 

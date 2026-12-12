@@ -31,7 +31,7 @@ from .timecode import parse_time
 from .timeline import SequenceInfo, has_time_remap, is_connected, item_duration, pick_sequence
 
 SCHEMA_VERSION = 1
-TOOL_NAME = "fcp-assist-mcp"
+TOOL_NAME = "scissaihands"
 MAX_GENRE_LENGTH = 64
 # 集計に使うマーカー (見せ場の印)。範囲を持つキーワードや評価は使わない。
 _POINT_MARKER_TAGS = frozenset({"marker", "chapter-marker"})

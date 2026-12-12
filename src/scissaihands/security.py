@@ -119,7 +119,7 @@ def write_new_file(dest: Path, data: bytes, mode: int | None = None) -> None:
     ハードリンクが作れない場所では、排他的な新規作成 (O_EXCL) に切り替える。
     mode はファイルの権限 (省略時は一時ファイルの 0600 のまま)。
     """
-    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=".tmp-fcp-assist-", suffix=".part")
+    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=".tmp-scissaihands-", suffix=".part")
     tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as f:

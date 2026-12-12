@@ -2,8 +2,8 @@ import os
 
 import pytest
 
-from fcp_assist_mcp.errors import FcpAssistError
-from fcp_assist_mcp.security import (
+from scissaihands.errors import FcpAssistError
+from scissaihands.security import (
     allowed_root,
     resolve_fcpxml_file,
     resolve_inside,
@@ -95,7 +95,7 @@ def test_plain_directory_is_not_accepted(projects_dir):
 
 
 def test_oversized_file_is_refused(projects_dir, monkeypatch):
-    monkeypatch.setattr("fcp_assist_mcp.security.MAX_XML_BYTES", 10)
+    monkeypatch.setattr("scissaihands.security.MAX_XML_BYTES", 10)
     with pytest.raises(FcpAssistError, match="大きすぎ"):
         resolve_fcpxml_file("sample_basic.fcpxml", allowed_root())
 
@@ -135,7 +135,7 @@ def _no_hardlinks(monkeypatch):
     def refuse(*_args, **_kwargs):
         raise OSError(errno.EPERM, "hard links are not supported")
 
-    monkeypatch.setattr("fcp_assist_mcp.security.os.link", refuse)
+    monkeypatch.setattr("scissaihands.security.os.link", refuse)
 
 
 def test_fallback_writes_file_when_hardlinks_are_unsupported(tmp_path, monkeypatch):
@@ -178,7 +178,7 @@ def test_fallback_removes_partial_file_when_writing_fails(tmp_path, monkeypatch)
             raise OSError("disk full")
         real_fsync(fd)
 
-    monkeypatch.setattr("fcp_assist_mcp.security.os.fsync", failing_fsync)
+    monkeypatch.setattr("scissaihands.security.os.fsync", failing_fsync)
     dest = tmp_path / "out.fcpxml"
     with pytest.raises(OSError, match="disk full"):
         write_new_file(dest, b"data")

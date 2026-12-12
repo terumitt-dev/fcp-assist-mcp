@@ -1,5 +1,5 @@
 [project]
-name = "fcp-assist-mcp"
+name = "scissaihands"
 version = "0.1.0"
 description = "Final Cut Pro の編集を Claude や ChatGPT から MCP 経由で支援するローカルツール"
 readme = "README.md"
@@ -11,7 +11,7 @@ dependencies = [
 ]
 
 [project.scripts]
-fcp-assist-mcp = "fcp_assist_mcp.server:main"
+scissaihands = "scissaihands.server:main"
 
 [dependency-groups]
 dev = [

@@ -3,7 +3,7 @@ import asyncio
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
-from fcp_assist_mcp import server as srv
+from scissaihands import server as srv
 
 
 def test_tools_are_registered_with_safe_annotations():

@@ -12,10 +12,10 @@ from pathlib import Path
 import pytest
 from mcp.types import TextContent
 
-from fcp_assist_mcp import server as srv
-from fcp_assist_mcp import service
-from fcp_assist_mcp.errors import FcpAssistError
-from fcp_assist_mcp.fcpxml.timecode import parse_time
+from scissaihands import server as srv
+from scissaihands import service
+from scissaihands.errors import FcpAssistError
+from scissaihands.fcpxml.timecode import parse_time
 
 FD_2997 = Fraction(1001, 30000)
 
@@ -565,7 +565,7 @@ def test_media_basis_on_a_clip_without_a_file_is_refused(projects_dir):
 
 
 def test_padding_limit_is_checked_in_the_core_too(projects_dir):
-    from fcp_assist_mcp.fcpxml import cuts
+    from scissaihands.fcpxml import cuts
 
     root = _root(projects_dir / "sample_basic.fcpxml")
     with pytest.raises(FcpAssistError, match="余白"):

@@ -12,11 +12,11 @@ from pathlib import Path
 import pytest
 from mcp.types import TextContent
 
-from fcp_assist_mcp import server as srv
-from fcp_assist_mcp import service
-from fcp_assist_mcp.errors import FcpAssistError
-from fcp_assist_mcp.fcpxml import profile as profiles
-from fcp_assist_mcp.fcpxml.timecode import parse_time
+from scissaihands import server as srv
+from scissaihands import service
+from scissaihands.errors import FcpAssistError
+from scissaihands.fcpxml import profile as profiles
+from scissaihands.fcpxml.timecode import parse_time
 
 FD_2997 = Fraction(1001, 30000)
 
@@ -123,7 +123,7 @@ def test_build_profile_saves_only_numbers(projects_dir):
     assert _sha(projects_dir / "sample_basic.fcpxml") == original  # 読んだ側は変えない
     text = (projects_dir / "profile.json").read_text(encoding="utf-8")
     data = json.loads(text)
-    assert data["schema_version"] == 1 and data["tool"] == "fcp-assist-mcp"
+    assert data["schema_version"] == 1 and data["tool"] == "scissaihands"
     g = data["genres"]["softball"]
     assert g["projects"] == 2
     lengths = g["cut_length_seconds"]
@@ -286,8 +286,8 @@ def test_profiled_output_stays_in_sync(projects_dir):
     [
         ("not json", "JSON として読めません"),
         ('{"tool": "other", "schema_version": 1, "genres": {}}', "このツールで作った"),
-        ('{"tool": "fcp-assist-mcp", "schema_version": 2, "genres": {}}', "版"),
-        ('{"tool": "fcp-assist-mcp", "schema_version": 1, "genres": {}}', "ジャンル「softball」"),
+        ('{"tool": "scissaihands", "schema_version": 2, "genres": {}}', "版"),
+        ('{"tool": "scissaihands", "schema_version": 1, "genres": {}}', "ジャンル「softball」"),
         ("[1, 2]", "形式が不正"),
     ],
 )
