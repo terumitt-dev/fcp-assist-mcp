@@ -48,6 +48,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", metavar="<サブコマンド>")
 
+    sub.add_parser("app", help="画面アプリを起動する (uv sync --extra gui が必要)。")
+
     # mcp の引数 (--http など) は、server 側が解釈する。ここは一覧に出すためだけ。
     sub.add_parser("mcp", help="MCP サーバを起動する (既定は stdio。詳しくは mcp --help)。")
 
@@ -77,6 +79,19 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], dict[str, Any]]] = {
 }
 
 
+def _run_app() -> int:
+    try:
+        from .app.window import run
+    except ImportError:
+        print(
+            "画面アプリの部品 (PySide6) が入っていません。"
+            "`uv sync --extra gui` で入れてから、もう一度起動してください。",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
+    return run()
+
+
 def main(argv: list[str] | None = None) -> None:
     given = sys.argv[1:] if argv is None else argv
     if given[:1] == ["mcp"]:
@@ -87,6 +102,8 @@ def main(argv: list[str] | None = None) -> None:
     if args.command is None:
         parser.print_help(sys.stderr)
         sys.exit(EXIT_USAGE)
+    if args.command == "app":
+        sys.exit(_run_app())
     try:
         result = COMMANDS[args.command](args)
     except FcpAssistError as exc:
