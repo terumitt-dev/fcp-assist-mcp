@@ -36,10 +36,10 @@ from .timeline import (
 )
 
 MAX_TITLES_PER_CALL = 100
-_FAR = Fraction(10**9)  # 「どこまでも」を表す、十分に大きな時間 (秒)
 MAX_TEXT_LENGTH = 100
 MIN_DURATION = Fraction(1, 10)
 MAX_DURATION = Fraction(30)
+_FAR = Fraction(10**9)  # 「どこまでも」を表す、十分に大きな時間 (秒)
 _EMOJI_RANGES = (
     (0x1F300, 0x1FAFF),  # 絵文字・記号・絵文字の拡張
     (0x1F1E6, 0x1F1FF),  # 国旗
@@ -175,7 +175,8 @@ def _appearance_key(template: Template) -> str:
     # (別のファイルで、同じ id が別の effect を指していることがあるため)
     for element in title.iter():
         resource = template.resources.get(element.get("ref", ""))
-        if element is not title and resource is not None:
+        # text-style の ref は、文字スタイルの定義 (ts…) への参照で、resources の id (r…) ではない
+        if element is not title and element.tag != "text-style" and resource is not None:
             element.set("ref", _resource_identity(resource))
     renamed: dict[str, str] = {}
     for number, definition in enumerate(title.iter("text-style-def")):
@@ -334,17 +335,15 @@ def add_titles(
         plans.append((parent, request, template, absolute, duration))
 
     placed: list[dict[str, Any]] = []
-    occupied: dict[int, list[tuple[Fraction, Fraction, int]]] = {}
+    busy = _existing_lanes(root, items)
     for parent, request, template, absolute, duration in plans:
         clip_offset = parse_time(parent.get("offset", "0s"))
         local = parse_time(parent.get("start", "0s")) + (absolute - clip_offset)
-        lane = _free_lane(
-            root, parent, occupied, local, local + duration, template.title.get("lane")
-        )
+        lane = _free_lane(busy, absolute, absolute + duration, template.title.get("lane"))
         effect_id = _ensure_effect(root, template.effect, taken)
         title = _clone(template, request, effect_id, lane, local, duration, grid, taken, root)
         _insert_connected(parent, title)
-        occupied.setdefault(id(parent), []).append((local, local + duration, lane))
+        busy.append((absolute, absolute + duration, lane))
         placed.append(
             {
                 "text": request.text,
@@ -372,36 +371,52 @@ def _find_parent(
     return None
 
 
-def _free_lane(
-    root: ET.Element,
-    parent: ET.Element,
-    occupied: dict[int, list[tuple[Fraction, Fraction, int]]],
-    start: Fraction,
-    end: Fraction,
-    wanted: str | None,
-) -> int:
-    """親クリップの中で、時間が重ならない lane を選ぶ (既存の接続クリップと、今回付けた分)。"""
-    busy: list[tuple[Fraction, Fraction, int]] = list(occupied.get(id(parent), []))
-    for child in parent:
-        lane_text = child.get("lane")
-        if lane_text is None or child.get("offset") is None:
-            continue
+Busy = tuple[
+    Fraction, Fraction, int
+]  # (開始, 終わり, lane): タイムライン全体の時間 (開始タイムコードを含む)
+
+
+def _existing_lanes(root: ET.Element, items: list[ET.Element]) -> list[Busy]:
+    """シーケンス全体の、既存の接続クリップが使っている lane と時間 (タイムラインの時間)。
+
+    接続クリップは、別の親クリップに付いていても、親の端をまたいで、このクリップの時間まで
+    伸びていることがある。親ごとではなく、全体の時間で占有を見る。
+    """
+    busy: list[Busy] = []
+    for parent in items:
         try:
-            lane = int(lane_text)
-        except ValueError:
-            continue
-        if lane <= 0:
-            continue
-        try:
-            c_start = parse_time(child.get("offset", "0s"))
-            # duration が省略された asset-clip は、素材の長さが既定値 (0 秒と見ない)
-            c_end = c_start + item_duration(root, child)
+            p_offset = parse_time(parent.get("offset", "0s"))
+            p_start = parse_time(parent.get("start", "0s"))
         except FcpAssistError:
-            # 長さが分からないものは、親クリップのどこにでもあるものとして扱う
-            # (どの時間でも重ならない lane を選ぶ)
-            busy.append((-_FAR, _FAR, lane))
-            continue
-        busy.append((c_start, c_end, lane))
+            continue  # 親の位置が読めないものは、ここでは扱えない (タイトルの付け先にもならない)
+        for child in parent:
+            lane_text = child.get("lane")
+            if lane_text is None or child.get("offset") is None:
+                continue
+            try:
+                lane = int(lane_text)
+            except ValueError:
+                continue
+            if lane <= 0:
+                continue
+            try:
+                # 親の中の時間 → タイムラインの時間
+                # (速度変更のある親は、スロー後の時間で書かれている)
+                c_start = p_offset + (parse_time(child.get("offset", "0s")) - p_start)
+            except FcpAssistError:
+                busy.append((-_FAR, _FAR, lane))
+                continue
+            try:
+                # duration が省略された asset-clip は、素材の長さが既定値 (0 秒と見ない)
+                busy.append((c_start, c_start + item_duration(root, child), lane))
+            except FcpAssistError:
+                # 長さが分からないものは、その時刻以降ずっと使っているものとして扱う
+                busy.append((c_start, _FAR, lane))
+    return busy
+
+
+def _free_lane(busy: list[Busy], start: Fraction, end: Fraction, wanted: str | None) -> int:
+    """時間が重ならない lane を選ぶ (既存と今回付けた分。start / end はタイムラインの時間)。"""
     try:
         lane = max(1, int(wanted)) if wanted is not None else 1
     except ValueError:
@@ -481,6 +496,8 @@ def _clone(
     title.set("ref", effect_id)
     # タイトルの中のフィルターなどが参照する effect も、出力の resources に移して、参照を付け替える
     # (元の id のままだと、出力に定義が無いか、同じ id の別のものを指してしまう)
+    # title (複製) と template (元) は同じ形で、iter() の順序も同じ。
+    # 対応させて、元の参照先を調べる
     for original, copied in zip(
         [title, *(e for e in title.iter() if e is not title)],
         [template, *(e for e in template.iter() if e is not template)],

@@ -703,3 +703,96 @@ def test_connected_item_on_a_non_positive_lane_does_not_block_lane_one(projects_
     )
     result = service.add_titles_file(target, [{"time": "3", "text": "x"}], TEMPLATES)
     assert result["titles"][0]["lane"] == 1
+
+
+# --- lane: 別の親に接続されたクリップも、タイムライン全体の時間で見る --------------------
+
+
+def _long_overlay(projects_dir: Path, name: str, duration: str) -> str:
+    """1 つ目のクリップ (0〜10 秒) に付いた overlay (2 秒から) を、指定の長さにする。"""
+    return _connected_variant(
+        projects_dir,
+        name,
+        _OVERLAY,
+        f'lane="1" offset="48/24s" name="overlay" start="0s" duration="{duration}"',
+    )
+
+
+def test_connected_clip_of_another_parent_that_runs_into_this_clip_blocks_its_lane(projects_dir):
+    """overlay は 1 つ目のクリップに付いているが、2〜17 秒まで伸びて、2 つ目 (10〜20 秒) に入る。"""
+    target = _long_overlay(projects_dir, "long", "360/24s")
+    result = service.add_titles_file(target, [{"time": "11", "text": "x"}], TEMPLATES)
+    assert result["titles"][0]["lane"] == 2
+
+
+def test_connected_clip_of_another_parent_that_ends_before_does_not_block(projects_dir):
+    target = _long_overlay(projects_dir, "short", "192/24s")  # 2〜10 秒 (2 つ目の手前で終わる)
+    result = service.add_titles_file(target, [{"time": "11", "text": "x"}], TEMPLATES)
+    assert result["titles"][0]["lane"] == 1
+
+
+def test_connected_clip_starting_before_its_parent_blocks_the_previous_clip(projects_dir):
+    """2 つ目のクリップに付いた接続クリップが、親より前 (8〜11 秒) から始まることがある。"""
+    text = (
+        (projects_dir / "sample_connected.fcpxml")
+        .read_text()
+        .replace('<fcpxml version="1.13">', '<fcpxml version="1.15">')
+    )
+    second = 'name="second" start="240/24s" duration="240/24s" format="r1" tcFormat="NDF"/>'
+    assert second in text
+    text = text.replace(
+        second,
+        second[:-2] + '>\n<asset-clip ref="r2" lane="1" offset="192/24s" name="early" start="0s" '
+        'duration="72/24s" format="r1" tcFormat="NDF"/>\n</asset-clip>',
+        1,
+    )
+    (projects_dir / "early.fcpxml").write_text(text)
+    # 親 (second) の start は 10 秒。offset 8 秒 = タイムラインの 8 秒 (10 + (8 - 10))。
+    # 9 秒は 1 つ目のクリップの上
+    result = service.add_titles_file("early.fcpxml", [{"time": "9", "text": "x"}], TEMPLATES)
+    assert result["titles"][0]["lane"] == 2
+
+
+def test_titles_added_in_the_same_call_across_parents_do_not_overlap_each_other(projects_dir):
+    target = _v15(
+        projects_dir, "sample_basic.fcpxml"
+    )  # 1 つ目は 0〜10.01 秒、2 つ目は 10.01〜30.03 秒
+    result = service.add_titles_file(
+        target,
+        [{"time": "9", "text": "a", "duration": "1.5"}, {"time": "10.5", "text": "b"}],
+        TEMPLATES,
+    )
+    lanes = [t["lane"] for t in result["titles"]]  # a は 1 つ目のクリップの終わりで切られる
+    assert lanes == [1, 1]  # 重ならないので、同じ lane でよい
+
+
+def test_existing_titles_on_a_slowed_parent_are_mapped_to_timeline_time(projects_dir):
+    target = _v15(projects_dir, "sample_30p.fcpxml")
+    slow = service.apply_slowmo_file(target, [{"start": "3", "end": "5"}])
+    first = service.add_titles_file(slow["output"], [{"time": "4", "text": "a"}], TEMPLATES)
+    # スローの中 (3〜7 秒) の 4 秒に付けたタイトル (2 秒間) と重なる 5 秒は、別の lane になる
+    second = service.add_titles_file(first["output"], [{"time": "5", "text": "b"}], TEMPLATES)
+    assert first["titles"][0]["lane"] == 1 and second["titles"][0]["lane"] == 2
+    # 離れた時刻 (6.9 秒より後) なら、同じ lane でよい
+    third = service.add_titles_file(first["output"], [{"time": "6.5", "text": "c"}], TEMPLATES)
+    assert third["titles"][0]["lane"] == 1
+
+
+def test_unknown_length_item_blocks_only_from_its_start(projects_dir):
+    target = _connected_variant(
+        projects_dir,
+        "unknown2",
+        '<asset-clip ref="r2" lane="1" offset="48/24s" name="overlay" start="0s" duration="48/24s"',
+        '<title ref="r3" lane="1" offset="48/24s" name="unknown length"',
+    )
+    text = (projects_dir / target).read_text()
+    first = text.index('<title ref="r3" lane="1" offset="48/24s" name="unknown length"')
+    close = text.index("</asset-clip>", first)
+    tail = text[close + len("</asset-clip>") :]
+    (projects_dir / target).write_text(text[:close] + "</title>" + tail)
+    before = service.add_titles_file(
+        target, [{"time": "0.5", "text": "x", "duration": "1"}], TEMPLATES
+    )
+    after = service.add_titles_file(target, [{"time": "8", "text": "x"}], TEMPLATES)
+    assert before["titles"][0]["lane"] == 1  # 始まる前 (0.5〜1.5 秒) は、塞がっていない
+    assert after["titles"][0]["lane"] >= 2
