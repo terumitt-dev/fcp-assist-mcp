@@ -16,7 +16,7 @@ from typing import Any
 
 from ..errors import FcpAssistError
 from .cuts import make_style_ids_unique
-from .timecode import format_time_on_grid, parse_time, snap_to_frame
+from .timecode import format_time_on_grid, parse_time
 from .timeline import item_duration, pick_sequence
 from .titles import unique_id, version_tuple
 
@@ -35,6 +35,7 @@ class Tail:
     items: list[ET.Element]  # 複製した spine の要素 (元の ID のまま)
     resources: dict[str, ET.Element]  # 元の ID → 使っている resources の要素 (複製)
     first_offset: Fraction  # 先頭の要素の offset (相対位置を出すため)
+    frame_duration: Fraction  # 元のプロジェクトの 1 フレームの長さ
     version: str  # 元の FCPXML の版
     description: str  # 人が読む説明
 
@@ -57,7 +58,8 @@ def extract_tail(
 ) -> Tail:
     """root (過去の FCPXML) の末尾から、締めを取り出す。root は変更しない。"""
     seq = pick_sequence(root, project_name)
-    items = [c for c in seq.spine if c.tag != "transition"]
+    # 位置は、spine 直下の並び (トランジションも数える)。read_timeline の index と同じ
+    items = list(seq.spine)
     start = tail_start(items) if from_index is None else from_index
     if not 0 <= start < len(items):
         raise FcpAssistError(
@@ -71,6 +73,11 @@ def extract_tail(
             hint=f"{MAX_TAIL_ITEMS} 個までです。from_index を後ろにしてください。",
         )
     bad = [c.tag for c in chosen if c.tag not in _TAIL_TAGS]
+    if "transition" in bad:  # 黙って捨てると、見た目が変わる
+        raise FcpAssistError(
+            "締めの中にトランジションがあります (未対応)。",
+            hint="トランジションより後ろから始めるよう、from_index を指定してください。",
+        )
     if bad:
         raise FcpAssistError(
             f"締めに使えない要素があります ({', '.join(sorted(set(bad)))})。",
@@ -110,6 +117,7 @@ def extract_tail(
         items=[copy.deepcopy(c) for c in chosen],
         resources=needed,
         first_offset=first,
+        frame_duration=seq.frame_duration,
         version=root.get("version", ""),
         description=f"{seq.project_name} の末尾 {len(chosen)} 個 ({names} ほか)",
     )
@@ -190,6 +198,11 @@ def append_tail(root: ET.Element, tail: Tail, project_name: str | None = None) -
     inner = seq.spine[0].tail if len(seq.spine) else seq.spine.text
     if len(seq.spine):
         seq.spine[-1].tail = inner
+
+    def boundary(seconds: Fraction) -> Fraction:
+        """元の時刻を、付ける先のフレーム境界にする。開始も終わりも同じ丸め方にする。"""
+        return round(seconds / fd) * fd
+
     for number, original in enumerate(tail.items):
         item = copy.deepcopy(original)
         for element in item.iter():
@@ -199,19 +212,45 @@ def append_tail(root: ET.Element, tail: Tail, project_name: str | None = None) -
                 value = element.get(key)
                 if value in mapping:
                     element.set(key, mapping[value])
-        relative = snap_to_frame(parse_time(original.get("offset", "0s")) - tail.first_offset, fd)
-        length = max(fd, round(item_duration(root, original) / fd) * fd)  # フレーム境界に合わせる
-        item.set("offset", format_time_on_grid(start + relative, grid))
-        item.set("duration", format_time_on_grid(length, grid))
+        rel_start = parse_time(original.get("offset", "0s")) - tail.first_offset
+        rel_end = rel_start + item_duration(root, original)
+        # 隣り合う要素が共有する境界は、同じ値になる (フレームレートが違っても、重ならない)
+        first, last = boundary(rel_start), boundary(rel_end)
+        if last <= first:
+            last = first + fd
+        item.set("offset", format_time_on_grid(start + first, grid))
+        item.set("duration", format_time_on_grid(last - first, grid))
         make_style_ids_unique(item, taken, placed_styles)
-        item.tail = inner if number < len(tail.items) - 1 else last_tail
+        item.tail = inner if number < len(tail.items) - 1 else last_tail  # 整形のための空白
         seq.spine.append(item)
-        cursor = max(cursor, start + relative + length)
+        cursor = max(cursor, start + last)
     seq.element.set("duration", format_time_on_grid(cursor - seq.tc_start, grid))
+    notes: list[str] = []
+    linked = sorted(
+        {
+            r.get("name", "")
+            for r in tail.resources.values()
+            if r.tag == "asset" and r.find("media-rep") is not None
+        }
+    )
+    if linked:
+        notes.append(
+            "締めの素材 (" + "、".join(linked) + ") は、元のファイルの場所を指したままです。"
+            "元のファイルを移動・削除すると、リンクが切れます。"
+        )
+    if any(c.find(".//*[@lane]") is not None or c.get("lane") for c in tail.items) and (
+        tail.frame_duration != fd
+    ):
+        notes.append(
+            "締めの元と付ける先のフレームレートが違います。背景などの長さと位置は付ける先の"
+            "フレームに合わせましたが、重ねたロゴやテロップの時刻は元のままです。"
+            "FCP で取り込んで、確認してください。"
+        )
     return {
         "items": len(tail.items),
         "added_seconds": round(float(cursor - start), 3),
         "resources_copied": counts["copied"],
         "resources_reused": counts["reused"],
         "source": tail.description,
+        "notes": notes,
     }

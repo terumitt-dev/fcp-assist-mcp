@@ -245,3 +245,86 @@ def test_outro_is_described_for_approval():
 
 def test_no_outro_is_still_valid():
     assert plans.parse_plan(BASE).outro is None
+
+
+# --- レビュー指摘: from_index の数え方 / トランジション / 境界の丸め / 注意 ---------------------
+
+
+def _with_transition(projects_dir: Path, where: str) -> Path:
+    """spine に、トランジションを入れたコピー。where は、その前に入れる要素の目印。"""
+    text = (
+        (projects_dir / OUTRO)
+        .read_text()
+        .replace(
+            where, f'<transition name="t" offset="5900/3000s" duration="100/3000s"/>{where}', 1
+        )
+    )
+    out = projects_dir / "with_transition.fcpxml"
+    out.write_text(text)
+    return out
+
+
+def test_from_index_counts_transitions_like_read_timeline(projects_dir):
+    """read_timeline の index (トランジションも数える) で指定した位置から、複製する。"""
+    from scissaihands.fcpxml import reader
+
+    path = _with_transition(projects_dir, '<video ref="r3"')
+    root = _root(path)
+    listed = {
+        i["kind"]: i["index"] for i in reader.read_timeline(root, "1.15")["projects"][0]["items"]
+    }
+    assert listed["video"] == 2  # トランジションが 1 の位置にあるので、背景は 2
+    tail = outro.extract_tail(root, None, listed["video"])
+    assert [i.tag for i in tail.items] == ["video", "gap"]  # 背景が欠けない
+    assert [i.tag for i in outro.extract_tail(root).items] == ["video", "gap"]  # 自動でも同じ
+
+
+def test_transition_inside_the_tail_is_refused_not_dropped(projects_dir):
+    root = _root(_with_transition(projects_dir, "<gap "))
+    with pytest.raises(FcpAssistError, match="トランジション"):
+        outro.extract_tail(root, None, 1)
+
+
+def test_index_pointing_at_a_transition_is_refused(projects_dir):
+    root = _root(_with_transition(projects_dir, '<video ref="r3"'))
+    with pytest.raises(FcpAssistError, match="トランジション"):
+        outro.extract_tail(root, None, 1)
+
+
+def _outro_25fps(projects_dir: Path) -> str:
+    """25fps の締め。背景 3 フレーム + 空白 2 フレーム (30fps に直すと、境界が半端になる)。"""
+    text = (projects_dir / OUTRO).read_text()
+    text = text.replace('frameDuration="100/3000s"', 'frameDuration="1/25s"')
+    text = text.replace(
+        'offset="6000/3000s" name="オーガニック" start="3600s" duration="5400/3000s"',
+        'offset="50/25s" name="オーガニック" start="3600s" duration="3/25s"',
+    )
+    text = text.replace(
+        'offset="11400/3000s" start="3600s" duration="600/3000s"',
+        'offset="53/25s" start="3600s" duration="2/25s"',
+    )
+    (projects_dir / "outro25.fcpxml").write_text(text)
+    return "outro25.fcpxml"
+
+
+def test_neighbouring_items_stay_contiguous_when_the_frame_rate_differs(projects_dir):
+    source = _outro_25fps(projects_dir)
+    root = _root(projects_dir / _build(projects_dir, {"outro": {"source": source}})["output"])
+    video, gap = _spine(root)[1], _spine(root)[2]
+    video_end = parse_time(video.get("offset")) + parse_time(video.get("duration"))
+    assert video_end == parse_time(gap.get("offset"))  # 重なりも隙間もない
+    fd = Fraction(100, 3000)
+    for item in (video, gap):
+        assert (
+            parse_time(item.get("offset")) % fd == 0 and parse_time(item.get("duration")) % fd == 0
+        )
+
+
+def test_notes_warn_about_linked_media_and_frame_rate(projects_dir):
+    notes = _build(projects_dir, PLAN_WITH_OUTRO, dry_run=True)["outro"]["notes"]
+    assert any("ロゴ" in n and "元のファイル" in n for n in notes)
+    assert not any("フレームレート" in n for n in notes)  # 同じ 30fps
+    notes25 = _build(projects_dir, {"outro": {"source": _outro_25fps(projects_dir)}}, dry_run=True)[
+        "outro"
+    ]["notes"]
+    assert any("フレームレート" in n for n in notes25)
