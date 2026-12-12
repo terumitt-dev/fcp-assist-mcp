@@ -54,6 +54,7 @@ class _Job(QRunnable):
 
     def __init__(self, path: Path, *, use_speech: bool) -> None:
         super().__init__()
+        self.setAutoDelete(False)  # 完了の通知が届くまで、画面側が持っておく
         self.path = path
         self.use_speech = use_speech
         self.signals = _Signals()
@@ -112,7 +113,9 @@ class DropZone(QFrame):
             event.acceptProposedAction()
             self.dropped.emit(paths)
 
-    def show_result(self, items: list[logic.Dropped]) -> None:
+    def show_result(self, items: list[logic.Dropped], *, replace: bool = False) -> None:
+        if replace:
+            self.files.clear()
         for item in items:
             mark = "✓" if item.accepted else "×"
             text = f"{mark}  {item.path.name}" + (f"   — {item.reason}" if item.reason else "")
@@ -125,6 +128,7 @@ class MainWindow(QMainWindow):
         self.workspace: Path | None = workspace
         self.store = store
         self.source: Path | None = None
+        self._job: _Job | None = None  # 実行中の解析 (1 つだけ)
         self.setWindowTitle(TITLE)
         self.resize(980, 720)
         self.pool = QThreadPool.globalInstance()
@@ -188,17 +192,25 @@ class MainWindow(QMainWindow):
             self.status.setText("保存先が決まっていません。「保存先を変更…」で選んでください。")
         else:
             self.status.setText(f"保存先: {self.workspace}")
+        busy = self._job is not None
         self.open_folder.setEnabled(self.workspace is not None)
-        self.run.setEnabled(self.workspace is not None and self.source is not None)
+        # 解析中は、保存先の変更も、次の解析も受け付けない (途中で許可フォルダが変わらないように)
+        self.change_folder.setEnabled(not busy)
+        self.run.setEnabled(not busy and self.workspace is not None and self.source is not None)
 
     def choose_workspace(self) -> None:
         """結果の保存先を、利用者に選んでもらう。選んだ場所は覚えておく。"""
+        if self._job is not None:
+            return
         start = str(self.workspace or Path.home())
         chosen = QFileDialog.getExistingDirectory(self, "結果の保存先を選ぶ", start)
         if chosen:
             self.set_workspace(Path(chosen))
 
     def set_workspace(self, folder: Path) -> bool:
+        if self._job is not None:
+            self.result.setPlainText("解析が終わってから、保存先を変えてください。")
+            return False
         try:
             self.workspace = logic.apply_workspace(folder)
         except FcpAssistError as exc:
@@ -211,7 +223,7 @@ class MainWindow(QMainWindow):
 
     def _accept(self, zone: DropZone, paths: list[Path], role: str) -> None:
         items = logic.accept(paths, role)
-        zone.show_result(items)
+        zone.show_result(items, replace=(role == logic.SOURCE))  # 素材は、最後の 1 本だけが対象
         if role == logic.SOURCE:
             accepted = [i for i in items if i.accepted]
             if accepted:
@@ -219,20 +231,27 @@ class MainWindow(QMainWindow):
                 self._refresh()
 
     def _start(self) -> None:
-        if self.source is None or self.workspace is None:
+        if self.source is None or self.workspace is None or self._job is not None:
             return
-        self.run.setEnabled(False)
         self.result.setPlainText("調べています…")
         job = _Job(self.source, use_speech=True)
-        job.signals.done.connect(self._finished)
-        job.signals.failed.connect(self._failed)
+        job.signals.done.connect(lambda notes, j=job: self._finished(j, notes))
+        job.signals.failed.connect(lambda message, j=job: self._failed(j, message))
+        self._job = job
+        self._refresh()
         self.pool.start(job)
 
-    def _finished(self, notes: dict[str, Any]) -> None:
+    def _finished(self, job: _Job, notes: dict[str, Any]) -> None:
+        if job is not self._job:  # 古い解析の通知は無視する
+            return
+        self._job = None
         self._refresh()
         self.result.setPlainText(summarize(notes))
 
-    def _failed(self, message: str) -> None:
+    def _failed(self, job: _Job, message: str) -> None:
+        if job is not self._job:
+            return
+        self._job = None
         self._refresh()
         self.result.setPlainText(f"うまくいきませんでした。\n{message}")
 

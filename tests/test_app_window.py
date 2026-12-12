@@ -186,3 +186,68 @@ def test_bad_workspace_is_refused_with_a_message(win):
     before = win.workspace
     assert win.set_workspace(Path("/")) is False
     assert win.workspace == before and "保存先にできません" in win.result.toPlainText()
+
+
+def _slow_job(monkeypatch, release):
+    """解析を、合図が出るまで終わらせない (実行中の状態を作る)。"""
+    import threading
+
+    gate = threading.Event()
+    release.append(gate)
+    monkeypatch.setattr(
+        window.service,
+        "understand_video_file",
+        lambda path, **kw: gate.wait(30) and {"media": path},
+    )
+
+
+def test_second_analysis_cannot_start_while_one_is_running(win, tmp_path, monkeypatch, qapp):
+    gates: list = []
+    _slow_job(monkeypatch, gates)
+    a = tmp_path / "a.mov"
+    a.write_bytes(b"x")
+    win.video.dropEvent(_Drop([a]))
+    win.run.click()
+    first = win._job
+    assert first is not None and not win.run.isEnabled() and not win.change_folder.isEnabled()
+    b = tmp_path / "b.mov"
+    b.write_bytes(b"x")
+    win.video.dropEvent(_Drop([b]))  # 解析中に別の動画を落としても、ボタンは有効にならない
+    assert not win.run.isEnabled()
+    win._start()
+    assert win._job is first
+    gates[0].set()
+    QThreadPool.globalInstance().waitForDone(30000)
+    qapp.processEvents()
+    assert win._job is None and win.run.isEnabled() and win.change_folder.isEnabled()
+
+
+def test_workspace_cannot_change_during_analysis(win, tmp_path, monkeypatch, qapp):
+    gates: list = []
+    _slow_job(monkeypatch, gates)
+    a = tmp_path / "a.mov"
+    a.write_bytes(b"x")
+    win.video.dropEvent(_Drop([a]))
+    win.run.click()
+    before = win.workspace
+    assert win.set_workspace(tmp_path / "other") is False
+    assert win.workspace == before and not (tmp_path / "other").exists()
+    gates[0].set()
+    QThreadPool.globalInstance().waitForDone(30000)
+    qapp.processEvents()
+
+
+def test_stale_result_does_not_overwrite_a_newer_one(win, tmp_path):
+    old = window._Job(tmp_path / "a.mov", use_speech=False)
+    new = window._Job(tmp_path / "b.mov", use_speech=False)
+    win._job = new
+    win._finished(old, {"media": "OLD"})
+    win._failed(old, "古い失敗")
+    assert win._job is new and win.result.toPlainText() == ""
+
+
+def test_source_zone_shows_only_the_latest_video(win, tmp_path):
+    for name in ("a.mov", "b.mov"):
+        (tmp_path / name).write_bytes(b"x")
+        win.video.dropEvent(_Drop([tmp_path / name]))
+    assert win.video.files.count() == 1 and "b.mov" in win.video.files.item(0).text()
