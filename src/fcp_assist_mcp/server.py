@@ -1,10 +1,12 @@
 """MCP の入口。ツールの登録だけを行い、処理は service に任せる。
 
-P1 では stdio のみ対応 (HTTP は P6)。
+起動は stdio (既定) と HTTP (Streamable HTTP、`--http`) の 2 通り。
+HTTP は、この Mac の中からだけ接続できるように 127.0.0.1 で待ち受ける。
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 from typing import Annotated, Any
 
@@ -498,8 +500,92 @@ def extract_frames(
     return [text, *(Image(data=data, format=fmt) for data, fmt in result.images)]
 
 
-def main() -> None:
-    server.run(transport="stdio")
+@server.tool(
+    name="push_to_fcp",
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=False,
+    ),
+)
+def push_to_fcp(
+    path: Annotated[
+        str,
+        Field(max_length=1024, description="取り込む FCPXML (.fcpxml / .fcpxmld) のパス。"),
+    ],
+) -> dict[str, Any]:
+    """FCPXML を、起動中の Final Cut Pro に取り込ませる (Mac 専用)。ファイルは変更しない。
+
+    FCP が起動していなければ起動する。取り込みの確認は FCP の画面で行う。
+    同じファイルを 2 回渡すと、FCP に 2 回取り込まれることがある。
+    """
+    try:
+        return service.push_to_fcp_file(path)
+    except FcpAssistError as exc:
+        raise ToolError(str(exc)) from None
+
+
+HTTP_HOST = "127.0.0.1"  # 外のマシンからは接続させない (変更するオプションは用意しない)
+DEFAULT_HTTP_PORT = 8000
+HTTP_PATH = "/mcp"
+
+
+def _port(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("ポート番号は数字で指定してください。") from None
+    if not 1024 <= value <= 65535:
+        raise argparse.ArgumentTypeError("ポート番号は 1024〜65535 で指定してください。")
+    return value
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="fcp-assist-mcp",
+        description="Final Cut Pro の編集を支援する MCP サーバ。既定は stdio で起動する。",
+    )
+    parser.add_argument(
+        "--http",
+        action="store_true",
+        help=(
+            f"HTTP (Streamable HTTP) で起動する。"
+            f"http://{HTTP_HOST}:<port>{HTTP_PATH} で待ち受ける。"
+        ),
+    )
+    parser.add_argument(
+        "--port",
+        type=_port,
+        default=None,
+        help=f"HTTP で待ち受けるポート (既定 {DEFAULT_HTTP_PORT})。--http と一緒に指定する。",
+    )
+    args = parser.parse_args(argv)
+    if args.port is not None and not args.http:
+        parser.error("--port は --http と一緒に指定してください。")
+    return args
+
+
+def http_app():
+    """HTTP で公開するアプリ (main と同じ設定。テストでも使う)。
+
+    待ち受けを 127.0.0.1 にすると、MCP SDK が Host / Origin ヘッダを
+    127.0.0.1・localhost だけに限る (DNS リバインディング対策) ように設定する。
+    """
+    return server.streamable_http_app(host=HTTP_HOST, streamable_http_path=HTTP_PATH)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    if args.http:
+        import uvicorn
+
+        port = args.port or DEFAULT_HTTP_PORT
+        uvicorn.run(
+            http_app(), host=HTTP_HOST, port=port, log_level=server.settings.log_level.lower()
+        )
+    else:
+        server.run(transport="stdio")
 
 
 if __name__ == "__main__":
