@@ -154,7 +154,7 @@ def build_rough_cut(
                     seq,
                     dropped,
                 )
-            _make_style_ids_unique(piece, taken_ids, placed_ids)
+            make_style_ids_unique(piece, taken_ids, placed_ids)
             new_spine.append(piece)
             cursor += hi - lo
         if cursor == new_start:  # 範囲がタイムラインの外 (クリップが無い)
@@ -432,7 +432,7 @@ def _fit_audio(
     piece.set("audioDuration", format_time_on_grid(a1 - a0, grid))
 
 
-def _make_style_ids_unique(piece: ET.Element, taken: set[str | None], placed: set[str]) -> None:
+def make_style_ids_unique(piece: ET.Element, taken: set[str | None], placed: set[str]) -> None:
     """タイトルの文字スタイルの ID (text-style-def/@id) を、出力の中で一意にする。
 
     同じタイトルを複数に分けると、複製した定義の ID が重なる (DTD では ID は文書内で一意)。

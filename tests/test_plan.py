@@ -245,7 +245,12 @@ def test_plans_that_cannot_be_applied_are_refused_without_writing(projects_dir, 
 
 def test_dry_run_checks_but_writes_nothing(projects_dir):
     result = _build(projects_dir, FULL, template_sources=TEMPLATES, dry_run=True)
-    assert "output" not in result and result["applied"] == {"cuts": 2, "slowmo": 1, "telops": 3}
+    assert "output" not in result and result["applied"] == {
+        "cuts": 2,
+        "slowmo": 1,
+        "telops": 3,
+        "outro": 0,
+    }
     assert not list(projects_dir.glob("*.draft*.fcpxml"))
 
 

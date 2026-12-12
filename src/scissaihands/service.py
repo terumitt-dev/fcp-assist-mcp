@@ -20,7 +20,7 @@ from .analysis.ffmpeg import (
     stream_pcm,
 )
 from .errors import FcpAssistError
-from .fcpxml import cuts, document, markers, plan, reader, slowmo, titles
+from .fcpxml import cuts, document, markers, outro, plan, reader, slowmo, titles
 from .fcpxml import profile as profiles
 from .fcpxml.timecode import parse_user_time
 from .platform import mac
@@ -1099,8 +1099,14 @@ def build_from_plan_file(
     if parsed.telops:
         templates = _load_templates(template_sources or [path], root_dir)
 
+    tail = None
+    if parsed.outro is not None:
+        out_path, _ = resolve_fcpxml_file(parsed.outro.source, root_dir)
+        out_doc = document.load(out_path)
+        tail = outro.extract_tail(out_doc.root, None, parsed.outro.from_index)
+
     doc = document.load(file_path)
-    applied = plan.apply_plan(doc.root, parsed, templates, project)
+    applied = plan.apply_plan(doc.root, parsed, templates, project, tail)
     result: dict[str, Any] = {
         "description": plan.describe(parsed),
         "project": applied["project"],
@@ -1108,8 +1114,11 @@ def build_from_plan_file(
             "cuts": len(parsed.cuts),
             "slowmo": len(parsed.slowmo),
             "telops": len(parsed.telops),
+            "outro": 1 if parsed.outro else 0,
         },
     }
+    if "outro" in applied:
+        result["outro"] = applied["outro"]
     if dry_run:
         result["note"] = "確認だけを行いました (ファイルは作っていません)。"
         return result
