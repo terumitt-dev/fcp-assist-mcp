@@ -19,6 +19,41 @@ BUNDLE_SUFFIX = ".fcpxmld"
 BUNDLE_INNER = "Info.fcpxml"
 
 
+# --- 画面アプリで、利用者がドロップして選んだファイル (読み取りだけ・そのファイルだけ) -----------
+# MCP / コマンドでは使わない (環境変数の許可フォルダだけ)。アプリが、ドロップされたファイルを
+# 1 つずつここに登録する。フォルダごとは許可しない (同じ場所の他のファイルは読めない)。
+# 書き込みは常に許可フォルダ (FCP_PROJECTS_DIR) の中だけ。
+_GRANTED: set[Path] = set()
+
+
+def grant_file(path_text: str) -> Path:
+    """利用者が選んだ 1 つのファイル (か .fcpxmld パッケージ) を、読み取りだけ許可する。"""
+    if not isinstance(path_text, str) or not path_text.strip() or "\x00" in path_text:
+        raise FcpAssistError("パスが不正です。")
+    try:
+        resolved = Path(path_text).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise FcpAssistError(
+            "選んだファイルが見つかりません。",
+            hint="ファイルが移動・削除されていないか確認してください。",
+        ) from None
+    if resolved.is_dir() and resolved.suffix.lower() != BUNDLE_SUFFIX:
+        raise FcpAssistError(
+            "フォルダは選べません。", hint=f"ファイル、または {BUNDLE_SUFFIX} を選んでください。"
+        )
+    _GRANTED.add(resolved)
+    return resolved
+
+
+def revoke_all_grants() -> None:
+    _GRANTED.clear()
+
+
+def _granted(resolved: Path) -> bool:
+    """resolved が、選ばれたファイルそのもの (パッケージなら、その中) か。"""
+    return any(resolved == g or (g.is_dir() and resolved.is_relative_to(g)) for g in _GRANTED)
+
+
 def allowed_root() -> Path:
     """許可フォルダを返す。未設定なら使わせない (既定のフォルダは持たない)。"""
     raw = os.environ.get(ENV_VAR)
@@ -66,7 +101,7 @@ def resolve_inside(path_text: str, root: Path) -> Path:
         resolved = candidate.resolve(strict=False)
     except (OSError, RuntimeError):
         raise _outside_error() from None
-    if resolved != root and not resolved.is_relative_to(root):
+    if resolved != root and not resolved.is_relative_to(root) and not _granted(resolved):
         raise _outside_error()
     if not resolved.exists():
         raise _outside_error()
@@ -155,11 +190,18 @@ def _write_exclusive(dest: Path, data: bytes, mode: int | None) -> None:
 
 
 def unique_output_path(source: Path, suffix: str) -> list[Path]:
-    """source と同じフォルダに置く出力名の候補を順に返す (stem.suffix.fcpxml, -2, -3 ...)。"""
+    """出力名の候補を順に返す (stem.suffix.fcpxml, -2, -3 ...)。
+
+    source が許可フォルダの中なら同じフォルダに置く。アプリでドロップされた、許可フォルダの
+    外のファイルが source のときは、その場所には書かず、許可フォルダ (FCP_PROJECTS_DIR) に置く。
+    """
     stem = source.name
     if source.suffix.lower() in (".fcpxml", BUNDLE_SUFFIX):
         stem = source.stem
     parent = source.parent
+    root = allowed_root()
+    if parent != root and not parent.is_relative_to(root):
+        parent = root
     candidates = [parent / f"{stem}.{suffix}.fcpxml"]
     candidates += [parent / f"{stem}.{suffix}-{n}.fcpxml" for n in range(2, 100)]
     return candidates
@@ -242,6 +284,9 @@ def resolve_media_file(path_text: str, roots: list[Path]) -> tuple[Path, str]:
             if (resolved == root or resolved.is_relative_to(root)) and resolved.exists():
                 _check_media_file(resolved)
                 return resolved, f"{root.name}/{resolved.relative_to(root)}"
+        if resolved in _GRANTED and resolved.exists():
+            _check_media_file(resolved)
+            return resolved, resolved.name
     raise _media_outside_error()
 
 

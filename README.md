@@ -31,6 +31,18 @@ Claude Code や Codex などの AI から、MCP 経由で使えます。
 - [uv](https://docs.astral.sh/uv/) (`brew install uv`)
 - ffmpeg (`brew install ffmpeg`)。P2 以降の音声・動画の分析で使います
 
+## 画面アプリで使う (開発中)
+
+```sh
+uv sync --extra gui        # 画面の部品 (PySide6) を入れる。最初の 1 回だけ
+uv run scissaihands app    # 画面を開く
+```
+
+- 「過去の編集」に FCPXML を、「素材の動画」に動画をドラッグ＆ドロップします。
+- ドロップしたファイルは、**そのファイルだけ**を読み取りとして許可します。同じフォルダの
+  ほかのファイルは読みません。動画や元の FCPXML は書き換えません。
+- 結果の保存先は、`FCP_PROJECTS_DIR` があればそこ、なければ `~/ScissAIhands` です。
+
 ## コマンドで使う
 
 MCP を使わずに、コマンドからも呼べます。読み書きできるフォルダは、MCP のときと同じ環境変数

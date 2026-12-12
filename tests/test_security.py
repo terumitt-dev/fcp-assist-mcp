@@ -119,10 +119,10 @@ def test_write_new_file_refuses_existing_symlink(tmp_path):
     assert victim.read_text() == "keep"
 
 
-def test_unique_output_names(tmp_path):
-    names = [p.name for p in unique_output_path(tmp_path / "Game.fcpxml", "markers")[:3]]
+def test_unique_output_names(projects_dir):
+    names = [p.name for p in unique_output_path(projects_dir / "Game.fcpxml", "markers")[:3]]
     assert names == ["Game.markers.fcpxml", "Game.markers-2.fcpxml", "Game.markers-3.fcpxml"]
-    bundle = [p.name for p in unique_output_path(tmp_path / "Game.fcpxmld", "markers")[:1]]
+    bundle = [p.name for p in unique_output_path(projects_dir / "Game.fcpxmld", "markers")[:1]]
     assert bundle == ["Game.markers.fcpxml"]
 
 

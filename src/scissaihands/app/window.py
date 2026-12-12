@@ -1,0 +1,225 @@
+"""メインの画面。ドラッグ＆ドロップで、過去の編集と素材の動画を受け取る。"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QMainWindow,
+    QPushButton,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .. import service
+from ..errors import FcpAssistError
+from . import logic, theme
+
+TITLE = "ScissAIhands"
+
+
+class _Signals(QObject):
+    done = Signal(object)
+    failed = Signal(str)
+
+
+class _Job(QRunnable):
+    """時間のかかる処理を、画面を止めずに別のスレッドで動かす。"""
+
+    def __init__(self, path: Path, *, use_speech: bool) -> None:
+        super().__init__()
+        self.path = path
+        self.use_speech = use_speech
+        self.signals = _Signals()
+
+    def run(self) -> None:
+        try:
+            result = service.understand_video_file(str(self.path), use_speech=self.use_speech)
+        except FcpAssistError as exc:
+            self.signals.failed.emit(str(exc))
+        except Exception:  # 画面が固まらないように。詳細 (パスなど) は見せない
+            self.signals.failed.emit("予期しないエラーが起きました。もう一度試してください。")
+        else:
+            self.signals.done.emit(result)
+
+
+class DropZone(QFrame):
+    """ファイルをドロップして受け取る枠。受け取ったパスを `dropped` で知らせる。"""
+
+    dropped = Signal(list)
+
+    def __init__(self, heading: str, hint: str) -> None:
+        super().__init__()
+        self.setObjectName("dropzone")
+        self.setAcceptDrops(True)
+        self.setMinimumHeight(190)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        title = QLabel(heading)
+        title.setObjectName("heading")
+        note = QLabel(hint)
+        note.setObjectName("hint")
+        note.setWordWrap(True)
+        self.files = QListWidget()
+        self.files.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+        layout.addWidget(title)
+        layout.addWidget(note)
+        layout.addWidget(self.files, 1)
+
+    def _set_hover(self, on: bool) -> None:
+        self.setProperty("hover", on)
+        self.style().unpolish(self)
+        self.style().polish(self)
+
+    def dragEnterEvent(self, event: Any) -> None:  # noqa: N802 (Qt の名前)
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+            self._set_hover(True)
+
+    def dragLeaveEvent(self, event: Any) -> None:  # noqa: N802
+        self._set_hover(False)
+
+    def dropEvent(self, event: Any) -> None:  # noqa: N802
+        self._set_hover(False)
+        paths = [Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            event.acceptProposedAction()
+            self.dropped.emit(paths)
+
+    def show_result(self, items: list[logic.Dropped]) -> None:
+        for item in items:
+            mark = "✓" if item.accepted else "×"
+            text = f"{mark}  {item.path.name}" + (f"   — {item.reason}" if item.reason else "")
+            self.files.addItem(text)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, workspace: Path) -> None:
+        super().__init__()
+        self.workspace = workspace
+        self.source: Path | None = None
+        self.setWindowTitle(TITLE)
+        self.resize(980, 720)
+        self.pool = QThreadPool.globalInstance()
+
+        root = QWidget()
+        self.setCentralWidget(root)
+        layout = QVBoxLayout(root)
+        layout.setContentsMargins(32, 28, 32, 24)
+        layout.setSpacing(theme.SPACING)
+
+        title = QLabel(TITLE)
+        title.setObjectName("title")
+        subtitle = QLabel("動画の編集を AI が手伝います。ファイルをドロップして始めます。")
+        subtitle.setObjectName("subtitle")
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+
+        zones = QHBoxLayout()
+        zones.setSpacing(theme.SPACING)
+        self.past = DropZone(
+            "過去の編集", "FCP から書き出した FCPXML (.fcpxml / .fcpxmld) を入れます。"
+        )
+        self.video = DropZone(
+            "素材の動画", "これから編集する動画を入れます。動画は書き換えません。"
+        )
+        zones.addWidget(self.past)
+        zones.addWidget(self.video)
+        layout.addLayout(zones)
+
+        actions = QHBoxLayout()
+        self.run = QPushButton("素材を調べる")
+        self.run.setObjectName("primary")
+        self.run.setEnabled(False)
+        self.open_folder = QPushButton("保存先を開く")
+        actions.addWidget(self.run)
+        actions.addWidget(self.open_folder)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+
+        self.result = QTextEdit()
+        self.result.setReadOnly(True)
+        self.result.setPlaceholderText("調べた結果が、ここに出ます。")
+        layout.addWidget(self.result, 1)
+
+        self.status = QLabel(f"保存先: {workspace}")
+        self.status.setObjectName("muted")
+        layout.addWidget(self.status)
+
+        self.past.dropped.connect(lambda paths: self._accept(self.past, paths, logic.PAST))
+        self.video.dropped.connect(lambda paths: self._accept(self.video, paths, logic.SOURCE))
+        self.run.clicked.connect(self._start)
+        self.open_folder.clicked.connect(self._open_workspace)
+
+    def _accept(self, zone: DropZone, paths: list[Path], role: str) -> None:
+        items = logic.accept(paths, role)
+        zone.show_result(items)
+        if role == logic.SOURCE:
+            accepted = [i for i in items if i.accepted]
+            if accepted:
+                self.source = accepted[-1].path
+                self.run.setEnabled(True)
+
+    def _start(self) -> None:
+        if self.source is None:
+            return
+        self.run.setEnabled(False)
+        self.result.setPlainText("調べています…")
+        job = _Job(self.source, use_speech=True)
+        job.signals.done.connect(self._finished)
+        job.signals.failed.connect(self._failed)
+        self.pool.start(job)
+
+    def _finished(self, notes: dict[str, Any]) -> None:
+        self.run.setEnabled(True)
+        self.result.setPlainText(summarize(notes))
+
+    def _failed(self, message: str) -> None:
+        self.run.setEnabled(True)
+        self.result.setPlainText(f"うまくいきませんでした。\n{message}")
+
+    def _open_workspace(self) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.workspace)))
+
+
+def summarize(notes: dict[str, Any]) -> str:
+    """理解メモを、人が読める短い文章にする。"""
+    speech = notes["speech"]
+    lines = [
+        f"動画: {notes['media']}",
+        f"撮影日時: {notes.get('recorded_at') or '記録なし'}",
+        f"長さ: {notes['analyzed']['seconds']} 秒",
+        f"音のピーク: {len(notes['audio_peaks'])} 件",
+        f"場面の変わり目: {len(notes['scene_changes'])} 件",
+    ]
+    if speech["status"] == "ok":
+        lines.append(f"声の文字: {len(speech['segments'])} 件")
+        lines += [f"  {s['start']}秒  {s['text']}" for s in speech["segments"][:8]]
+    elif speech["status"] == "unavailable":
+        lines.append(f"声の文字: 使えません ({speech['reason']})")
+    if "saved_to" in notes:
+        lines.append(f"理解メモを保存しました: {notes['saved_to']}")
+    return "\n".join(lines)
+
+
+def run(argv: list[str] | None = None) -> int:
+    workspace = logic.prepare_workspace()
+    app = QApplication(argv if argv is not None else sys.argv)
+    dark = QGuiApplication.styleHints().colorScheme() != Qt.ColorScheme.Light
+    app.setStyleSheet(theme.stylesheet(theme.palette_for(dark)))
+    window = MainWindow(workspace)
+    window.show()
+    return app.exec()

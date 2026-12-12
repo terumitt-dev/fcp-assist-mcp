@@ -97,3 +97,20 @@ def test_start_must_be_sane(bad, capsys):
 def test_start_zero_is_allowed(clip, capsys):
     cli.main(["understand", "game.mp4", "--start", "0", "--no-speech", "--no-save"])
     assert json.loads(capsys.readouterr().out)["analyzed"]["start"] == "0.000"
+
+
+def test_app_without_pyside_explains_how_to_install(monkeypatch, capsys):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake(name, *args, **kwargs):
+        if name.startswith("PySide6") or name == "scissaihands.app.window":
+            raise ImportError("no PySide6")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["app"])
+    assert exc.value.code == cli.EXIT_ERROR
+    assert "uv sync --extra gui" in capsys.readouterr().err
