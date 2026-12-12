@@ -1,0 +1,99 @@
+"""コマンドの入口。`scissaihands <サブコマンド>`。
+
+- `mcp`: MCP サーバを起動する (Claude Code / Codex などから使う)。
+- `understand`: 動画を調べて、理解メモを作る。
+
+どの入口も、中身 (service) を呼ぶだけ。読み書きできるフォルダは、MCP のときと同じ
+環境変数 (FCP_PROJECTS_DIR / FCP_MEDIA_DIRS) で決まる。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Callable
+from typing import Any
+
+from . import server, service
+from .errors import FcpAssistError
+
+EXIT_ERROR = 1
+EXIT_USAGE = 2
+
+
+def _seconds(text: str, *, allow_zero: bool) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("数字で指定してください。") from None
+    low_ok = value >= 0 if allow_zero else value > 0
+    if not (low_ok and value <= 86400):  # NaN もここで弾かれる
+        raise argparse.ArgumentTypeError("0 以上 86400 以下の秒数で指定してください。")
+    return value
+
+
+def _positive(text: str) -> float:
+    return _seconds(text, allow_zero=False)
+
+
+def _non_negative(text: str) -> float:
+    return _seconds(text, allow_zero=True)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="scissaihands",
+        description="動画の編集を AI が手伝うツール (下書きの FCPXML を作る)。",
+    )
+    sub = parser.add_subparsers(dest="command", metavar="<サブコマンド>")
+
+    # mcp の引数 (--http など) は、server 側が解釈する。ここは一覧に出すためだけ。
+    sub.add_parser("mcp", help="MCP サーバを起動する (既定は stdio。詳しくは mcp --help)。")
+
+    understand = sub.add_parser("understand", help="動画を調べて、理解メモを作る。")
+    understand.add_argument("path", help="動画ファイルのパス。")
+    understand.add_argument("--no-speech", action="store_true", help="声の文字起こしをしない。")
+    understand.add_argument(
+        "--no-save", action="store_true", help="理解メモをファイルに保存しない。"
+    )
+    understand.add_argument("--start", type=_non_negative, default=None, metavar="秒")
+    understand.add_argument("--duration", type=_positive, default=None, metavar="秒")
+    return parser
+
+
+def _run_understand(args: argparse.Namespace) -> dict[str, Any]:
+    return service.understand_video_file(
+        args.path,
+        use_speech=not args.no_speech,
+        start_s=args.start,
+        duration_s=args.duration,
+        save=not args.no_save,
+    )
+
+
+COMMANDS: dict[str, Callable[[argparse.Namespace], dict[str, Any]]] = {
+    "understand": _run_understand,
+}
+
+
+def main(argv: list[str] | None = None) -> None:
+    given = sys.argv[1:] if argv is None else argv
+    if given[:1] == ["mcp"]:
+        server.main(given[1:])
+        return
+    parser = build_parser()
+    args = parser.parse_args(given)
+    if args.command is None:
+        parser.print_help(sys.stderr)
+        sys.exit(EXIT_USAGE)
+    try:
+        result = COMMANDS[args.command](args)
+    except FcpAssistError as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(EXIT_ERROR)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

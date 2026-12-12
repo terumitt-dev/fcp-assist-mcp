@@ -15,7 +15,7 @@ Claude Code や Codex などの AI から、MCP 経由で使えます。
 > 「見せ場の候補の範囲だけをつないだ粗編集を作る」「過去の編集のくせ (プロファイル) を集計し、当てはめる」
 > 「できた FCPXML を、起動中の FCP に取り込ませる」です。stdio のほか、HTTP でも起動できます。
 
-> **以前の名前 (fcp-assist-mcp) で登録していた方へ**: MCP サーバ名と起動コマンドが `scissaihands` に変わりました。
+> **以前の名前 (fcp-assist-mcp) で登録していた方へ**: MCP サーバ名と起動コマンドが `scissaihands` に変わり、MCP の起動は `scissaihands mcp` になりました。
 > Claude や Codex の設定にある登録名とコマンドを書き換えてください。以前に保存したプロファイルは、そのまま使えます。
 
 ## 注意 (必ずお読みください)
@@ -31,6 +31,17 @@ Claude Code や Codex などの AI から、MCP 経由で使えます。
 - [uv](https://docs.astral.sh/uv/) (`brew install uv`)
 - ffmpeg (`brew install ffmpeg`)。P2 以降の音声・動画の分析で使います
 
+## コマンドで使う
+
+MCP を使わずに、コマンドからも呼べます。読み書きできるフォルダは、MCP のときと同じ環境変数
+(`FCP_PROJECTS_DIR` と `FCP_MEDIA_DIRS`) で決まります。
+
+```sh
+scissaihands understand game.mp4   # 動画を調べて、理解メモ (JSON) を出す。game.notes.json も保存する
+scissaihands understand game.mp4 --no-speech --no-save --start 10 --duration 60
+scissaihands mcp                   # MCP サーバを起動する (オプションは mcp --help)
+```
+
 ## 使い方 (Claude から、ローカルで)
 
 1. FCP で「ファイル → XMLを書き出す」を実行し、FCPXML を 1 つのフォルダに置きます。
@@ -42,7 +53,7 @@ Claude Code や Codex などの AI から、MCP 経由で使えます。
   "mcpServers": {
     "scissaihands": {
       "command": "uv",
-      "args": ["run", "--project", "/path/to/scissaihands", "scissaihands"],
+      "args": ["run", "--project", "/path/to/scissaihands", "scissaihands", "mcp"],
       "env": {
         "FCP_PROJECTS_DIR": "/path/to/your/fcpxml-folder",
         "FCP_MEDIA_DIRS": "/path/to/your/videos"
@@ -123,7 +134,7 @@ stdio に対応していない MCP クライアントのために、HTTP (Stream
 
 ```sh
 FCP_PROJECTS_DIR=/path/to/your/fcpxml-folder FCP_MEDIA_DIRS=/path/to/your/videos \
-  uv run --project /path/to/scissaihands scissaihands --http --port 8000
+  uv run --project /path/to/scissaihands scissaihands mcp --http --port 8000
 ```
 
 - `http://127.0.0.1:8000/mcp` で待ち受けます。ポートの既定は 8000 です。
