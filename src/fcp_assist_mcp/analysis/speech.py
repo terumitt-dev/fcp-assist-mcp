@@ -14,6 +14,7 @@ import json
 import math
 import os
 import shutil
+import signal
 import subprocess  # noqa: S404
 import tempfile
 import time
@@ -98,6 +99,13 @@ def parse_lines(raw: str, offset: float) -> list[dict[str, Any]]:
 POLL_S = 0.2
 
 
+def _stop_group(proc: subprocess.Popen[bytes]) -> None:
+    """補助コマンドと、そこから起きた子・孫のプロセスを、まとめて終了させる。"""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)  # 新しいセッションなので、グループ ID = pid
+    proc.wait()
+
+
 def _run_limited(cmd: list[str], out_path: Path, env: dict[str, str]) -> int:
     """cmd を実行して終了コードを返す。実行中も、時間と出力 (標準出力・標準エラー) の大きさを見る。
 
@@ -108,7 +116,12 @@ def _run_limited(cmd: list[str], out_path: Path, env: dict[str, str]) -> int:
     with out_path.open("wb") as out, err_path.open("wb") as err:
         try:
             proc = subprocess.Popen(  # noqa: S603
-                cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                env=env,
+                start_new_session=True,  # 子や孫も、まとめて止められるように
             )
         except OSError:
             raise FcpAssistError(
@@ -119,24 +132,25 @@ def _run_limited(cmd: list[str], out_path: Path, env: dict[str, str]) -> int:
         try:
             while True:
                 try:
-                    return proc.wait(timeout=POLL_S)
+                    code = proc.wait(timeout=POLL_S)
                 except subprocess.TimeoutExpired:
-                    pass
+                    code = None
+                # 終了した直後にも確かめる (待つ間に書き終えて終わった場合も、上限の対象)
                 if out_path.stat().st_size > MAX_OUTPUT_BYTES or (
                     err_path.stat().st_size > MAX_OUTPUT_BYTES
                 ):
                     raise FcpAssistError(
                         "音声認識の結果が大きすぎます。", hint="区間を分けてください。"
                     )
+                if code is not None:
+                    return code
                 if time.monotonic() >= deadline:
                     raise FcpAssistError(
                         "音声認識が時間切れになりました。",
                         hint="start_s と duration_s で区間を分けてください。",
                     )
         finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
+            _stop_group(proc)
 
 
 def transcribe(

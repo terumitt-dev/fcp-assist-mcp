@@ -6,6 +6,7 @@ import json
 import os
 import stat
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -189,8 +190,6 @@ def test_stt_path_must_be_absolute_executable_file(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("stream", ["1", "2"])
 def test_runaway_output_is_stopped_while_running(clip, tmp_path, monkeypatch, stream):
-    import time
-
     monkeypatch.setenv(speech.ENV_VAR, str(_fake_stt(tmp_path, f"yes x >&{stream}")))
     monkeypatch.setattr(speech, "MAX_OUTPUT_BYTES", 100_000)
     started = time.monotonic()
@@ -206,3 +205,33 @@ def test_hung_stt_is_stopped_at_the_deadline(clip, tmp_path, monkeypatch):
     monkeypatch.setattr(speech, "TIMEOUT_S", 1.0)
     notes = service.understand_video_file("game.mp4", save=False)
     assert "時間切れ" in notes["speech"]["reason"]
+
+
+@pytest.mark.parametrize("stream", ["1", "2"])
+def test_output_over_limit_is_refused_even_if_command_already_finished(
+    clip, tmp_path, monkeypatch, stream
+):
+    body = f"head -c 2000000 /dev/zero | tr '\\\\0' 'x' >&{stream}"
+    monkeypatch.setenv(speech.ENV_VAR, str(_fake_stt(tmp_path, body)))
+    monkeypatch.setattr(speech, "MAX_OUTPUT_BYTES", 100_000)
+    monkeypatch.setattr(speech, "POLL_S", 5.0)  # 見張りの間隔より先に終わらせる
+    notes = service.understand_video_file("game.mp4", save=False)
+    assert notes["speech"]["status"] == "unavailable"
+    assert "大きすぎ" in notes["speech"]["reason"]
+
+
+def test_grandchild_processes_are_stopped_too(clip, tmp_path, monkeypatch):
+    pid_file = tmp_path / "pid"
+    body = f"sleep 300 &\necho $! > {pid_file}\nwait"
+    monkeypatch.setenv(speech.ENV_VAR, str(_fake_stt(tmp_path, body)))
+    monkeypatch.setattr(speech, "TIMEOUT_S", 1.0)
+    service.understand_video_file("game.mp4", save=False)
+    pid = int(pid_file.read_text())
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    os.kill(pid, 9)
+    pytest.fail("孫のプロセスが残っています")
