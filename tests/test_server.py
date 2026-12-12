@@ -15,6 +15,8 @@ def test_tools_are_registered_with_safe_annotations():
         "fcp_apply_slowmo",
         "analyze_motion",
         "cut_by_candidates",
+        "build_profile",
+        "apply_profile",
         "extract_frames",
     }
     assert tools["fcp_read_timeline"].annotations.read_only_hint is True

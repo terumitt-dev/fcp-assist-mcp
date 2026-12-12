@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import math
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -13,12 +15,14 @@ from .analysis import motion, peaks
 from .analysis.ffmpeg import SAMPLE_RATE, grab_frame, stream_gray_frames, stream_pcm
 from .errors import FcpAssistError
 from .fcpxml import cuts, document, markers, reader, slowmo
+from .fcpxml import profile as profiles
 from .fcpxml.timecode import parse_user_time
 from .security import (
     allowed_root,
     media_roots,
     rel_to_root,
     resolve_fcpxml_file,
+    resolve_inside,
     resolve_media_file,
     unique_output_path,
     write_new_file,
@@ -594,3 +598,201 @@ def _project_seconds(projects: list[dict[str, Any]], name: str | None) -> float 
         if name is None or entry["name"] == name:
             return entry["duration"]["seconds"] if entry.get("duration") else None
     return None
+
+
+# --- 編集のくせ (プロファイル) ---------------------------------------------------------------
+
+MAX_PROFILE_SOURCES = 100
+MAX_PROFILE_PAIRS = 50
+MAX_PROFILE_BYTES = 1024 * 1024
+_PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def _source_spec(item: Any, number: int, keys: tuple[str, ...]) -> dict[str, Any]:
+    if isinstance(item, str):
+        if len(keys) > 1:
+            raise FcpAssistError(
+                f"{number} 件目: 文字列では指定できません。",
+                hint="{" + ", ".join(f'"{k}": ...' for k in keys) + "} の形で指定してください。",
+            )
+        item = {keys[0]: item}
+    if not isinstance(item, dict):
+        raise FcpAssistError(f"{number} 件目: 形式が不正です。")
+    for key in keys:
+        if not isinstance(item.get(key), str) or not item[key].strip():
+            raise FcpAssistError(f"{number} 件目: {key} が指定されていません。")
+    return item
+
+
+def _load_fcpxml(path: str, root_dir: Path):
+    file_path, _ = resolve_fcpxml_file(path, root_dir)
+    return document.load(file_path)
+
+
+def _reject_constant(name: str) -> Any:
+    raise ValueError(name)
+
+
+def load_profile_file(path: str, root_dir: Path) -> dict[str, Any]:
+    """プロファイルの JSON を、許可フォルダの中から読む。"""
+    file_path = resolve_inside(path, root_dir)
+    if not file_path.is_file() or file_path.suffix.lower() != ".json":
+        raise FcpAssistError(
+            "プロファイルは .json ファイルを指定してください。",
+            hint="build_profile で作った JSON を指定してください。",
+        )
+    if file_path.stat().st_size > MAX_PROFILE_BYTES:
+        raise FcpAssistError("プロファイルのファイルが大きすぎます (上限 1 MiB)。")
+    try:
+        data = json.loads(file_path.read_text(encoding="utf-8"), parse_constant=_reject_constant)
+    except (ValueError, UnicodeDecodeError):
+        raise FcpAssistError(
+            "プロファイルを JSON として読めません。",
+            hint="build_profile で作った JSON を指定してください。",
+        ) from None
+    if not isinstance(data, dict):
+        raise FcpAssistError("プロファイルの形式が不正です。")
+    return data
+
+
+def _save_first_free(candidates: list[Path], data: bytes, mode: int, pattern: str) -> Path:
+    for candidate in candidates:
+        try:
+            write_new_file(candidate, data, mode)
+        except FileExistsError:
+            continue
+        except OSError:
+            raise FcpAssistError(
+                "出力ファイルを保存できませんでした。",
+                hint="保存先のフォルダの書き込み権限と空き容量を確認してください。",
+            ) from None
+        return candidate
+    raise FcpAssistError(
+        "出力ファイル名の空きが見つかりません。",
+        hint=f"フォルダ内の古い出力ファイル ({pattern}) を整理してください。",
+    )
+
+
+def build_profile_file(
+    sources: list[Any],
+    genre: str,
+    *,
+    pairs: list[Any] | None = None,
+    base_profile: str | None = None,
+    name: str | None = None,
+) -> dict[str, Any]:
+    """過去の完成版の FCPXML から、ジャンル 1 つ分のプロファイルを作り、JSON で保存する。
+
+    読んだ FCPXML は変更しない。JSON には集計した数値だけを書く (素材名やパスは書かない)。
+    """
+    root_dir = allowed_root()
+    genre = profiles.check_genre(genre)
+    if not sources:
+        raise FcpAssistError(
+            "sources が空です。", hint="完成版の FCPXML を 1 つ以上指定してください。"
+        )
+    if len(sources) > MAX_PROFILE_SOURCES:
+        raise FcpAssistError(f"sources は {MAX_PROFILE_SOURCES} 件までです。")
+    if pairs and len(pairs) > MAX_PROFILE_PAIRS:
+        raise FcpAssistError(f"pairs は {MAX_PROFILE_PAIRS} 組までです。")
+    stem = name or "profile"
+    if not _PROFILE_NAME.match(stem) or ".." in stem:
+        raise FcpAssistError(
+            "name に使えない文字が含まれています。",
+            hint="英数字と . _ - だけの、64 文字以内の名前にしてください (拡張子なし)。",
+        )
+
+    base_genres: dict[str, Any] = {}
+    if base_profile is not None:
+        base = load_profile_file(base_profile, root_dir)
+        if base.get("tool") != profiles.TOOL_NAME or base.get("schema_version") != (
+            profiles.SCHEMA_VERSION
+        ):
+            raise FcpAssistError(
+                "base_profile は、このツールで作った同じ形式のプロファイルではありません。"
+            )
+        genres = base.get("genres")
+        if not isinstance(genres, dict) or not all(isinstance(v, dict) for v in genres.values()):
+            raise FcpAssistError("base_profile のジャンルの形式が不正です。")
+        for other in genres:
+            if other == genre:
+                continue  # 置き換えるので、中身は問わない
+            try:
+                profiles.check_genre(other)
+                profiles.read_rules(base, other)  # 引き継ぐジャンルの値を検査する
+            except FcpAssistError as exc:
+                raise FcpAssistError(
+                    f"base_profile のジャンル「{other[:64]}」の値が不正です: {exc.message}",
+                    hint="壊れたジャンルを含まないプロファイルを指定してください。",
+                ) from None
+        base_genres = dict(genres)
+
+    stats = []
+    for number, item in enumerate(sources, start=1):
+        spec = _source_spec(item, number, ("path",))
+        doc = _load_fcpxml(spec["path"], root_dir)
+        stats.append(profiles.collect_stats(doc.root, spec.get("project")))
+    ratios = []
+    for number, item in enumerate(pairs or [], start=1):
+        spec = _source_spec(item, number, ("raw", "final"))
+        raw = _load_fcpxml(spec["raw"], root_dir)
+        final = _load_fcpxml(spec["final"], root_dir)
+        ratios.append(
+            profiles.kept_ratio(
+                raw.root, final.root, spec.get("raw_project"), spec.get("final_project")
+            )
+        )
+
+    replaced = genre in base_genres
+    base_genres[genre] = profiles.build_genre_profile(stats, ratios)
+    data = profiles.new_profile_document(dict(sorted(base_genres.items())))
+    payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    candidates = [root_dir / f"{stem}.json"]
+    candidates += [root_dir / f"{stem}-{n}.json" for n in range(2, 100)]
+    saved = _save_first_free(candidates, payload, 0o644, f"{stem}*.json")
+    return {
+        "output": rel_to_root(saved, root_dir),
+        "genre": genre,
+        "replaced_existing_genre": replaced,
+        "genres": sorted(base_genres),
+        "profile": base_genres[genre],
+        "note": (
+            "読んだ FCPXML は変更していません。プロファイルには集計した数値だけが入っています。"
+            "not_measured の項目 (無音の詰め方など) は、FCPXML だけでは測れないため入っていません。"
+        ),
+    }
+
+
+def apply_profile_file(
+    path: str,
+    profile_path: str,
+    genre: str,
+    project: str | None = None,
+    *,
+    name: str | None = None,
+) -> dict[str, Any]:
+    """プロファイルの値でクリップを短くした粗編集を、新しい FCPXML として保存する。"""
+    root_dir = allowed_root()
+    genre = profiles.check_genre(genre)
+    if name is not None and not name.strip():
+        raise FcpAssistError("name が空です。", hint="新しいプロジェクトの名前を指定してください。")
+    rules = profiles.read_rules(load_profile_file(profile_path, root_dir), genre)
+    file_path, source = resolve_fcpxml_file(path, root_dir)
+    doc = document.load(file_path)
+    result = profiles.apply_rules(doc.root, rules, project, new_name=name.strip() if name else None)
+    data = document.dump(doc)
+    mode = file_path.stat().st_mode & 0o666
+    saved = _save_first_free(
+        unique_output_path(source, "profiled"), data, mode, "*.profiled*.fcpxml"
+    )
+    return {
+        "output": rel_to_root(saved, root_dir),
+        "genre": genre,
+        **result,
+        "note": (
+            "元のファイルは変更していません。出力には新しいプロジェクトだけが入っています。"
+            "plan は各クリップの扱い (around_markers: マーカーの前後だけ残す、"
+            "shortened: 先頭から短くした、kept: そのまま、removed: 外した) です。"
+            "FCP で取り込む前に、バックアップを取ってください。"
+        ),
+    }

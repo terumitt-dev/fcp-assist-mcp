@@ -126,10 +126,34 @@ def build_rough_cut(
             if lo >= hi:
                 _refuse_audio_only(root, item, offset, a, b, t0, t1)
                 continue
-            _check_supported(item, t0, t1)
-            piece = _trim(
-                root, item, offset, duration, (lo, hi), (a, b), seq.tc_start + cursor, seq, dropped
-            )
+            if lo == offset and hi == offset + duration and has_time_remap(item):
+                # 速度を変えたクリップも、丸ごと使うなら置く位置を変えるだけで済む
+                # (中の時間を換算しないので、ずれない)
+                piece = copy.deepcopy(item)
+                piece.set("offset", format_time_on_grid(seq.tc_start + cursor, seq.timebase))
+                # 音声のはみ出しは、残す範囲の中までにする (_trim と同じ)
+                start = parse_time(item.get("start", "0s"))
+                allowed = (start - (lo - a), start + duration + (b - hi))
+                _fit_audio(piece, start, duration, allowed[0], allowed[1], seq.timebase)
+                # 接続クリップのはみ出しも、_trim と同じに外して報告する。
+                # マーカーは外さない (クリップを丸ごと使うので、元のまま残す)
+                kept_part = (start, start + duration)
+                _prune_children(
+                    root, piece, item, kept_part, allowed, seq.timebase, dropped, keep_markers=True
+                )
+            else:
+                _check_supported(item, t0, t1)
+                piece = _trim(
+                    root,
+                    item,
+                    offset,
+                    duration,
+                    (lo, hi),
+                    (a, b),
+                    seq.tc_start + cursor,
+                    seq,
+                    dropped,
+                )
             _make_style_ids_unique(piece, taken_ids, placed_ids)
             new_spine.append(piece)
             cursor += hi - lo
@@ -274,7 +298,7 @@ def _check_supported(item: ET.Element, t0: Fraction, t1: Fraction) -> None:
     if has_time_remap(item):
         raise FcpAssistError(
             f"{where}に、速度を変えたクリップ「{name}」があります (未対応)。",
-            hint="速度変更のないクリップの範囲を指定してください。",
+            hint="速度変更のないクリップの範囲か、クリップ全体を含む範囲を指定してください。",
         )
     if item.tag == "audition":
         raise FcpAssistError(
