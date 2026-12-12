@@ -53,6 +53,13 @@ def build_parser() -> argparse.ArgumentParser:
     # mcp の引数 (--http など) は、server 側が解釈する。ここは一覧に出すためだけ。
     sub.add_parser("mcp", help="MCP サーバを起動する (既定は stdio。詳しくは mcp --help)。")
 
+    build = sub.add_parser("build", help="承認したプランを素材に適用して、下書きの FCPXML を作る。")
+    build.add_argument("path", help="素材の動画を置いた FCPXML。")
+    build.add_argument("plan", help="プラン (.plan.json)。")
+    build.add_argument("--templates", nargs="+", default=None, metavar="FCPXML",
+                       help="テロップの見た目の元にする、過去の FCPXML。")  # fmt: skip
+    build.add_argument("--dry-run", action="store_true", help="適用できるかの確認だけ。")
+
     understand = sub.add_parser("understand", help="動画を調べて、理解メモを作る。")
     understand.add_argument("path", help="動画ファイルのパス。")
     understand.add_argument("--no-speech", action="store_true", help="声の文字起こしをしない。")
@@ -74,8 +81,15 @@ def _run_understand(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+def _run_build(args: argparse.Namespace) -> dict[str, Any]:
+    return service.build_from_plan_file(
+        args.path, args.plan, template_sources=args.templates, dry_run=args.dry_run
+    )
+
+
 COMMANDS: dict[str, Callable[[argparse.Namespace], dict[str, Any]]] = {
     "understand": _run_understand,
+    "build": _run_build,
 }
 
 

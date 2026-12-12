@@ -20,7 +20,7 @@ from .analysis.ffmpeg import (
     stream_pcm,
 )
 from .errors import FcpAssistError
-from .fcpxml import cuts, document, markers, reader, slowmo, titles
+from .fcpxml import cuts, document, markers, plan, reader, slowmo, titles
 from .fcpxml import profile as profiles
 from .fcpxml.timecode import parse_user_time
 from .platform import mac
@@ -1021,3 +1021,104 @@ def understand_video_file(
             )
         notes["saved_to"] = rel_to_root(saved, root_dir)
     return notes
+
+
+PLAN_STEM = "plan"
+PLAN_SUFFIX = f"{PLAN_STEM}.json"
+MAX_PLAN_BYTES = 1024 * 1024
+
+
+def _plan_names(stem: str) -> list[str]:
+    stem = (stem or "edit")[:100]
+    return [f"{stem}.{PLAN_SUFFIX}"] + [f"{stem}.{PLAN_STEM}-{n}.json" for n in range(2, 100)]
+
+
+def save_plan_file(plan_data: dict[str, Any], name: str | None = None) -> dict[str, Any]:
+    """編集プランを検査して、許可フォルダに新しい <名前>.plan.json として保存する。
+
+    保存前に形式を検査するので、壊れたプランは残らない。既存のプランは上書きしない。
+    返す description は、利用者に見せて承認をもらうための日本語の一覧。
+    """
+    parsed = plan.parse_plan(plan_data)
+    root_dir = allowed_root()
+    stem = re.sub(r"[^\w\-]+", "_", name or "edit", flags=re.UNICODE).strip("._") or "edit"
+    data = json.dumps(plan_data, ensure_ascii=False, indent=2).encode("utf-8")
+    for candidate in _plan_names(stem):
+        try:
+            write_new_file(root_dir / candidate, data)
+        except FileExistsError:
+            continue
+        except OSError:
+            raise FcpAssistError(
+                "プランを保存できませんでした。",
+                hint=f"{root_dir.name} フォルダの書き込み権限と空き容量を確認してください。",
+            ) from None
+        return {"plan": candidate, "description": plan.describe(parsed)}
+    raise FcpAssistError(
+        "プランの保存名の空きが見つかりません。",
+        hint=f"許可フォルダ内の古い *.{PLAN_STEM}*.json を整理してください。",
+    )
+
+
+def _load_plan_file(path: str, root_dir: Path) -> plan.Plan:
+    file_path = resolve_inside(path, root_dir)
+    if not file_path.is_file() or file_path.suffix.lower() != ".json":
+        raise FcpAssistError(
+            "プランは .json ファイルを指定してください。",
+            hint="save_plan で保存したプランを指定してください。",
+        )
+    if file_path.stat().st_size > MAX_PLAN_BYTES:
+        raise FcpAssistError("プランのファイルが大きすぎます (上限 1 MiB)。")
+    try:
+        data = json.loads(file_path.read_text(encoding="utf-8"), parse_constant=_reject_constant)
+    except (ValueError, UnicodeDecodeError):
+        raise FcpAssistError(
+            "プランを JSON として読めません。",
+            hint="save_plan で保存したプランを指定してください。",
+        ) from None
+    return plan.parse_plan(data)
+
+
+def build_from_plan_file(
+    path: str,
+    plan_path: str,
+    *,
+    template_sources: list[str] | None = None,
+    project: str | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """承認されたプランを素材のプロジェクトに適用して、下書きの FCPXML を新しく作る。
+
+    path は、素材の動画を 1 つのクリップとして置いたプロジェクトの FCPXML。元は変更しない。
+    dry_run=True なら、適用できるかの確認だけをして、ファイルは作らない。
+    """
+    root_dir = allowed_root()
+    file_path, source = resolve_fcpxml_file(path, root_dir)
+    parsed = _load_plan_file(plan_path, root_dir)
+    templates: list[titles.Template] = []
+    if parsed.telops:
+        templates = _load_templates(template_sources or [path], root_dir)
+
+    doc = document.load(file_path)
+    applied = plan.apply_plan(doc.root, parsed, templates, project)
+    result: dict[str, Any] = {
+        "description": plan.describe(parsed),
+        "project": applied["project"],
+        "applied": {
+            "cuts": len(parsed.cuts),
+            "slowmo": len(parsed.slowmo),
+            "telops": len(parsed.telops),
+        },
+    }
+    if dry_run:
+        result["note"] = "確認だけを行いました (ファイルは作っていません)。"
+        return result
+    data = document.dump(doc)
+    mode = file_path.stat().st_mode & 0o666
+    saved = _save_first_free(unique_output_path(source, "draft"), data, mode, "*.draft*.fcpxml")
+    result["output"] = rel_to_root(saved, root_dir)
+    result["note"] = (
+        "元のファイルは変更していません。FCP で取り込む前に、プロジェクトのバックアップを"
+        "取ってください。仕上げは FCP で行います。"
+    )
+    return result

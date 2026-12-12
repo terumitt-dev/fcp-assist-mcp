@@ -114,3 +114,23 @@ def test_app_without_pyside_explains_how_to_install(monkeypatch, capsys):
         cli.main(["app"])
     assert exc.value.code == cli.EXIT_ERROR
     assert "uv sync --extra gui" in capsys.readouterr().err
+
+
+def test_build_command_applies_the_plan_and_prints_json(projects_dir, capsys):
+    import json as _json
+
+    (projects_dir / "p.json").write_text(
+        _json.dumps({"schema_version": 1, "cuts": [{"start": 10, "end": 20}]})
+    )
+    cli.main(["build", "sample_raw.fcpxml", "p.json"])
+    result = _json.loads(capsys.readouterr().out)
+    assert result["output"].endswith(".draft.fcpxml") and (projects_dir / result["output"]).exists()
+    cli.main(["build", "sample_raw.fcpxml", "p.json", "--dry-run"])
+    assert "output" not in _json.loads(capsys.readouterr().out)
+
+
+def test_build_command_reports_plan_errors_on_stderr(projects_dir, capsys):
+    (projects_dir / "bad.json").write_text('{"schema_version": 9}')
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["build", "sample_raw.fcpxml", "bad.json"])
+    assert exc.value.code == cli.EXIT_ERROR and "対処" in capsys.readouterr().err
