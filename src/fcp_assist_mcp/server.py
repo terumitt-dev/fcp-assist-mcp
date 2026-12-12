@@ -1,11 +1,15 @@
 """MCP の入口。ツールの登録だけを行い、処理は service に任せる。
 
-P1 では stdio のみ対応 (HTTP は P6)。
+起動は stdio (既定) と HTTP (Streamable HTTP、`--http`) の 2 通り。
+HTTP は、この Mac の中からだけ接続できるように 127.0.0.1 で待ち受け、Bearer トークンの認証をかける。
 """
 
 from __future__ import annotations
 
+import argparse
 import json
+import os
+import sys
 from typing import Annotated, Any
 
 from mcp.server.mcpserver import MCPServer
@@ -16,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from . import service
 from .errors import FcpAssistError
+from .http_auth import ENV_TOKEN, BearerAuth, new_token, token_from_env
 
 INSTRUCTIONS = (
     "Final Cut Pro の FCPXML を読み、マーカーやスローを付け、"
@@ -498,8 +503,159 @@ def extract_frames(
     return [text, *(Image(data=data, format=fmt) for data, fmt in result.images)]
 
 
-def main() -> None:
-    server.run(transport="stdio")
+PUSH_TOOL_NAME = "push_to_fcp"
+PUSH_ENV = "FCP_ENABLE_PUSH"
+_PUSH_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=False,  # 2 回渡すと 2 回取り込まれうる
+    open_world_hint=False,
+)
+_push_registered = False
+
+
+def push_to_fcp(
+    path: Annotated[
+        str,
+        Field(max_length=1024, description="取り込む FCPXML (.fcpxml / .fcpxmld) のパス。"),
+    ],
+) -> dict[str, Any]:
+    """FCPXML を、起動中の Final Cut Pro に取り込ませる (Mac 専用)。ファイルは変更しない。
+
+    FCP が起動していなければ起動する。取り込みの確認は FCP の画面で行う。
+    同じファイルを 2 回渡すと、FCP に 2 回取り込まれることがある。
+    """
+    try:
+        return service.push_to_fcp_file(path)
+    except FcpAssistError as exc:
+        raise ToolError(str(exc)) from None
+
+
+def register_push_tool() -> None:
+    """push_to_fcp をツールとして公開する。
+
+    起動中の FCP に取り込ませる、副作用のある唯一のツールなので、既定では公開しない。
+    --enable-push か、環境変数 FCP_ENABLE_PUSH=1 のときだけ公開する。
+    """
+    global _push_registered
+    if _push_registered:
+        return
+    server.add_tool(push_to_fcp, name=PUSH_TOOL_NAME, annotations=_PUSH_ANNOTATIONS)
+    _push_registered = True
+
+
+def unregister_push_tool() -> None:
+    """公開を取りやめる (テスト用)。"""
+    global _push_registered
+    if _push_registered:
+        server.remove_tool(PUSH_TOOL_NAME)
+        _push_registered = False
+
+
+def push_requested(args: argparse.Namespace, environ: dict[str, str] | None = None) -> bool:
+    """push_to_fcp を公開するよう頼まれているか (--enable-push か FCP_ENABLE_PUSH=1)。"""
+    env = os.environ if environ is None else environ
+    return bool(args.enable_push) or env.get(PUSH_ENV) == "1"
+
+
+HTTP_HOST = "127.0.0.1"  # 外のマシンからは接続させない (変更するオプションは用意しない)
+DEFAULT_HTTP_PORT = 8000
+HTTP_PATH = "/mcp"
+
+
+def _port(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("ポート番号は数字で指定してください。") from None
+    if not 1024 <= value <= 65535:
+        raise argparse.ArgumentTypeError("ポート番号は 1024〜65535 で指定してください。")
+    return value
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="fcp-assist-mcp",
+        description="Final Cut Pro の編集を支援する MCP サーバ。既定は stdio で起動する。",
+    )
+    parser.add_argument(
+        "--http",
+        action="store_true",
+        help=(
+            f"HTTP (Streamable HTTP) で起動する。"
+            f"http://{HTTP_HOST}:<port>{HTTP_PATH} で待ち受ける。"
+        ),
+    )
+    parser.add_argument(
+        "--port",
+        type=_port,
+        default=None,
+        help=f"HTTP で待ち受けるポート (既定 {DEFAULT_HTTP_PORT})。--http と一緒に指定する。",
+    )
+    parser.add_argument(
+        "--enable-push",
+        action="store_true",
+        help=(
+            "push_to_fcp (起動中の FCP に FCPXML を取り込ませる) を公開する。既定では公開しない。"
+            f"環境変数 {PUSH_ENV}=1 でも同じ。"
+        ),
+    )
+    args = parser.parse_args(argv)
+    if args.port is not None and not args.http:
+        parser.error("--port は --http と一緒に指定してください。")
+    return args
+
+
+def http_app(token: str):
+    """HTTP で公開するアプリ (main と同じ設定。テストでも使う)。
+
+    待ち受けを 127.0.0.1 にすると、MCP SDK が Host / Origin ヘッダを
+    127.0.0.1・localhost だけに限る (DNS リバインディング対策) ように設定する。
+    その外側で、Bearer トークンの認証をかける (この Mac の、ほかのプログラムからの接続を防ぐ)。
+    """
+    app = server.streamable_http_app(host=HTTP_HOST, streamable_http_path=HTTP_PATH)
+    return BearerAuth(app, token)
+
+
+def _announce_token(token: str, *, generated: bool) -> None:
+    """トークンを、起動時に 1 回だけ、標準エラーに表示する (ログには出さない)。"""
+    if generated:
+        print(
+            f"認証トークン (この起動の間だけ有効): {token}\n"
+            f"クライアントには、ヘッダ「Authorization: Bearer {token}」を付けてください。",
+            file=sys.stderr,
+        )
+    else:
+        print(
+            f"環境変数 {ENV_TOKEN} のトークンを使います。"
+            "クライアントには、ヘッダ「Authorization: Bearer <そのトークン>」を付けてください。",
+            file=sys.stderr,
+        )
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    if push_requested(args):
+        register_push_tool()
+    if args.http:
+        import uvicorn
+
+        try:
+            configured = token_from_env()
+        except FcpAssistError as exc:
+            print(f"起動できません: {exc}", file=sys.stderr)
+            sys.exit(2)
+        token = configured or new_token()
+        _announce_token(token, generated=configured is None)
+        port = args.port or DEFAULT_HTTP_PORT
+        uvicorn.run(
+            http_app(token),
+            host=HTTP_HOST,
+            port=port,
+            log_level=server.settings.log_level.lower(),
+        )
+    else:
+        server.run(transport="stdio")
 
 
 if __name__ == "__main__":
